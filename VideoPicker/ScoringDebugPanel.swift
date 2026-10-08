@@ -33,7 +33,8 @@ struct ScoringDebugPanel: View {
             }
             .frame(maxHeight: Self.maxContentHeight)
         } label: {
-            Text("採点の詳細（開発用）")
+            // 開発用の表示なので翻訳対象（文字列カタログ）に入れない
+            Text(verbatim: "採点の詳細（開発用）")
                 .font(.caption.weight(.semibold))
         }
         .padding(.horizontal, 16)
