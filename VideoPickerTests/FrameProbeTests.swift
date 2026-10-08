@@ -163,4 +163,77 @@ struct FrameProbeTests {
         let normalizedGap = abs(log(fullFace.sizeNormalizedSharpness / halfFace.sizeNormalizedSharpness))
         #expect(normalizedGap < nativeGap)
     }
+
+    /// 上半分だけ細かい縞模様、下半分は単色の縦長の画像。切り出す位置の取り違えを検出するために使う
+    private func stripedTopImage() throws -> CGImage {
+        let size = CGSize(width: 200, height: 400)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.gray.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.setFill()
+            for y in stride(from: 0, to: 200, by: 4) {
+                context.fill(CGRect(x: 0, y: y, width: 200, height: 2))
+            }
+        }
+        return try #require(image.cgImage)
+    }
+
+    @Test func measuresTheRegionWhereTheFaceBoxPoints() throws {
+        let cgImage = try stripedTopImage()
+        let topBox = CGRect(x: 0.1, y: 0.05, width: 0.8, height: 0.4)
+        let bottomBox = CGRect(x: 0.1, y: 0.55, width: 0.8, height: 0.4)
+
+        let top = try #require(FrameProbe.probe(
+            cgImage: cgImage,
+            faces: [ProbeFaceInput(boundingBox: topBox, captureQuality: nil)],
+            laplacian: laplacian
+        )?.face)
+        let bottom = try #require(FrameProbe.probe(
+            cgImage: cgImage,
+            faces: [ProbeFaceInput(boundingBox: bottomBox, captureQuality: nil)],
+            laplacian: laplacian
+        )?.face)
+
+        // 縞模様のある上側だけが鮮明と判定される（上下や縦横を取り違えると成り立たない）
+        #expect(top.sharpness > 100)
+        #expect(bottom.sharpness == 0)
+    }
+
+    @Test func clipsFaceBoxThatExtendsBeyondTheImage() throws {
+        let cgImage = try stripedTopImage()
+        let overflowing = CGRect(x: 0.5, y: 0.1, width: 1.0, height: 0.3)
+
+        let probe = try #require(FrameProbe.probe(
+            cgImage: cgImage,
+            faces: [ProbeFaceInput(boundingBox: overflowing, captureQuality: nil)],
+            laplacian: laplacian
+        ))
+
+        #expect(probe.face?.pixelSize == CGSize(width: 100, height: 120))
+    }
+
+    @Test func reportsDetectedFaceThatCouldNotBeMeasured() throws {
+        // 顔は検出されたが範囲が画像の外で測れない場合を、「顔なし」と区別できる
+        let cgImage = try stripedTopImage()
+        let outside = CGRect(x: 1.5, y: 0.1, width: 0.2, height: 0.2)
+
+        let probe = try #require(FrameProbe.probe(
+            cgImage: cgImage,
+            faces: [ProbeFaceInput(boundingBox: outside, captureQuality: nil)],
+            laplacian: laplacian
+        ))
+
+        #expect(probe.face == nil)
+        #expect(probe.detectedFaceCount == 1)
+    }
+
+    @Test func reportsZeroDetectedFacesWhenNoneAreGiven() throws {
+        let cgImage = try stripedTopImage()
+
+        let probe = try #require(FrameProbe.probe(cgImage: cgImage, faces: [], laplacian: laplacian))
+
+        #expect(probe.detectedFaceCount == 0)
+    }
 }
