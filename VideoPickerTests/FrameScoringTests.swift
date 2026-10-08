@@ -60,6 +60,7 @@ struct OverexposurePenaltyTests {
         #expect(FrameScoring.overexposurePenalty(overexposedRatio: 0.1) == 0)
     }
 
+    // 現行仕様の固定: 20%ちょうどは軽い減点（0.1）で、20%を超えると割合どおり（0.2〜）に跳ね上がる
     @Test func halvedPenaltyBetweenTenAndTwentyPercent() {
         #expect(FrameScoring.overexposurePenalty(overexposedRatio: 0.15) == 0.075)
         #expect(FrameScoring.overexposurePenalty(overexposedRatio: 0.2) == 0.1)
@@ -86,6 +87,45 @@ struct FrameScoreBreakdownTests {
             faceAnalysis: faceAnalysis,
             videoScore: videoScore
         )
+    }
+
+    /// 1項目だけ値を持つ測定値を作る
+    private func measurements(
+        luminance: Double = 0,
+        contrast: Double = 0,
+        sharpness: Double = 0,
+        person: Double = 0
+    ) -> FrameMeasurements {
+        FrameMeasurements(
+            averageLuminance: luminance,
+            contrast: contrast,
+            sharpness: sharpness,
+            overexposedRatio: 0,
+            heuristicPersonScore: person
+        )
+    }
+
+    private func quality(_ measurements: FrameMeasurements, mode: ScoringMode) -> Double {
+        FrameScoring.breakdown(measurements: measurements, mode: mode, faceAnalysis: nil, videoScore: nil).quality
+    }
+
+    private func isClose(_ actual: Double, _ expected: Double) -> Bool {
+        abs(actual - expected) < 1e-9
+    }
+
+    // 品質の式の重みを項目ごとに固定する（重みの取り違えを検出するため）
+    @Test func personModeWeighsEachMeasurementSeparately() {
+        #expect(isClose(quality(measurements(luminance: 1), mode: .person), 0.10))
+        #expect(isClose(quality(measurements(contrast: 1), mode: .person), 0.15))
+        #expect(isClose(quality(measurements(sharpness: 1), mode: .person), 0.55))
+        #expect(isClose(quality(measurements(person: 1), mode: .person), 0.20))
+    }
+
+    @Test func sceneryModeWeighsEachMeasurementSeparately() {
+        #expect(isClose(quality(measurements(luminance: 1), mode: .scenery), 0.4))
+        #expect(isClose(quality(measurements(contrast: 1), mode: .scenery), 0.4))
+        #expect(isClose(quality(measurements(sharpness: 1), mode: .scenery), 0.2))
+        #expect(isClose(quality(measurements(person: 1), mode: .scenery), 0))
     }
 
     @Test func uniformGrayScoresAsBefore() {
@@ -160,6 +200,29 @@ struct VideoScoreBreakdownTests {
 
         #expect(VideoScoring.weightedScore(scores: onlyPersonBlur, mode: .person) == 50)
         #expect(VideoScoring.weightedScore(scores: onlyPersonBlur, mode: .scenery) == 2)
+    }
+
+    // 指標を1つだけ満点にしたときの点数で、モードごとの重みを固定する
+    @Test(arguments: [
+        ("sharpness", 15, 40),
+        ("motion_blur", 20, 10),
+        ("exposure", 10, 40),
+        ("noise", 5, 8),
+        ("person_blur", 50, 2)
+    ])
+    func eachMetricHasItsOwnWeight(id: String, personScore: Int, sceneryScore: Int) {
+        let onlyOne = scores(0).merging([id: 1]) { _, new in new }
+
+        #expect(VideoScoring.weightedScore(scores: onlyOne, mode: .person) == personScore)
+        #expect(VideoScoring.weightedScore(scores: onlyOne, mode: .scenery) == sceneryScore)
+    }
+
+    @Test(arguments: [ScoringMode.person, ScoringMode.scenery])
+    func weightsCoverEveryMetricAndSumToOne(mode: ScoringMode) {
+        let weights = VideoScoring.weights(for: mode)
+
+        #expect(Set(weights.keys) == Set(VideoScoring.metricIDs))
+        #expect(abs(weights.values.reduce(0, +) - 1) < 1e-5)
     }
 
     @Test func outOfRangeScoresAreClamped() {

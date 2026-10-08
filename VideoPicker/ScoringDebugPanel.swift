@@ -48,21 +48,36 @@ struct ScoringDebugPanel: View {
 
     private var frameLines: [String] {
         guard let breakdown = frame.breakdown else {
-            return ["内訳なし（採点を省略したフレーム）"]
+            return ["内訳なし（人物なしで採点を省略、または画像を読めなかったフレーム）"]
         }
         let measurements = breakdown.measurements
-        let videoScoreText = breakdown.videoScore.map { "動画全体 \($0)" } ?? "動画全体 未着（単体のみで採点）"
-        let penaltyText = breakdown.mode == .person
-            ? Self.percent(breakdown.overexposurePenalty)
-            : "なし（風景モード）"
+        let isPersonMode = breakdown.mode == .person
+        let penaltyText = isPersonMode ? Self.percent(breakdown.overexposurePenalty) : "なし（風景モード）"
+        // 風景モードでは人物スコアを品質の計算に使わない
+        let personNote = isPersonMode ? "" : "（未使用）"
         return [
-            "最終点 \(breakdown.finalScore) = \(videoScoreText) / 単体 \(breakdown.frameScore)",
+            Self.finalScoreText(breakdown),
             "品質 \(Self.unit(breakdown.quality))（減点適用後）",
-            "明るさ \(Self.unit(measurements.averageLuminance))  コントラスト \(Self.unit(measurements.contrast))",
-            "鮮明さ \(Self.unit(measurements.sharpness))  人物 \(Self.unit(breakdown.personScore))",
+            "明るさ \(Self.unit(measurements.averageLuminance))  コントラスト \(Self.unit(measurements.contrast))  鮮明さ \(Self.unit(measurements.sharpness))",
             "白飛び \(Self.percent(measurements.overexposedRatio)) → 減点 \(penaltyText)",
-            "顔: \(Self.faceText(breakdown.faceAnalysis))  推定人物らしさ \(Self.unit(measurements.heuristicPersonScore))"
+            "人物（採用値）\(Self.unit(breakdown.personScore))\(personNote)  人物（推定のみ）\(Self.unit(measurements.heuristicPersonScore))",
+            "顔: \(Self.faceText(breakdown.faceAnalysis, mode: breakdown.mode))"
         ]
+    }
+
+    /// 最終点の式。動画全体の点数は、このフレームを採点した時点の値（下段の現在の値とは食い違いうる）
+    private static func finalScoreText(_ breakdown: FrameScoreBreakdown) -> String {
+        guard let videoScore = breakdown.videoScore else {
+            return "最終点 \(breakdown.finalScore) = 単体 \(breakdown.frameScore)（採点時点で動画全体は未着）"
+        }
+        return String(
+            format: "最終点 %d = 動画全体 %d（採点時点）×%.1f + 単体 %d×%.1f",
+            breakdown.finalScore,
+            videoScore,
+            FrameScoring.videoScoreWeight,
+            breakdown.frameScore,
+            FrameScoring.frameScoreWeight
+        )
     }
 
     private var videoLines: [String] {
@@ -86,8 +101,9 @@ struct ScoringDebugPanel: View {
         String(format: "%.1f%%", ratio * 100)
     }
 
-    private static func faceText(_ analysis: FrameFaceAnalysis?) -> String {
-        guard let analysis else { return "検出なし（風景モードまたは検出失敗）" }
+    private static func faceText(_ analysis: FrameFaceAnalysis?, mode: ScoringMode) -> String {
+        guard mode == .person else { return "対象外（風景モード）" }
+        guard let analysis else { return "検出できず（推定のみで採点）" }
         guard analysis.hasFace else { return "なし" }
         return analysis.faceSharpness.map { String(format: "あり（鮮明さ %.1f）", $0) } ?? "あり（鮮明さ評価不能）"
     }

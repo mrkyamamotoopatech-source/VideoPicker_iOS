@@ -73,8 +73,8 @@ enum FrameScoring {
     private static let baseScore = 55
     private static let qualityScoreRange = 45.0
     /// 最終点に占める動画全体の点数とフレーム単体の点数の割合
-    private static let videoScoreWeight = 0.7
-    private static let frameScoreWeight = 0.3
+    static let videoScoreWeight = 0.7
+    static let frameScoreWeight = 0.3
 
     /// 画像をgridSize四方に縮小して輝度（0〜1）の配列にする。描画できない場合はnilを返す
     static func luminanceGrid(of cgImage: CGImage) -> [Double]? {
