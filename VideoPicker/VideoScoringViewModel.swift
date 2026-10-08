@@ -98,8 +98,16 @@ final class VideoScoringViewModel: ObservableObject {
     private var scoringTask: Task<Void, Never>?
     /// 採点の実行ごとの通し番号。古いタスクの終了処理を見分けるために使う
     private var runTracker = ScoringRunTracker()
-    /// 動画全体の点数の内訳。C++コアでの採点が終わるまではnil
+    /// 動画全体の点数（C++コアによる全フレームの指標の平均）を求めて、フレームの点数に混ぜるかどうか。
+    /// 動画を最初から最後までもう一度読むうえ、結果が届くのは全フレームを読み終えた後で、
+    /// 実機ではフレームの採点に間に合っていなかった。同じ動画のフレームには同じ値が入るので
+    /// フレームどうしの比較にも役立たないため、止めている。効果を確かめたうえでコードごと削除するか決める
+    static let usesVideoWideScore = false
+
+    /// 動画全体の点数の内訳。C++コアでの採点が終わるまで、または動画全体の採点を止めている間はnil
     @Published private(set) var videoScoreBreakdown: VideoScoreBreakdown?
+    /// 直近の採点にかかった時間（秒）。採点が最後まで終わるまではnil。開発用の詳細表示に使う
+    @Published private(set) var scoringDuration: TimeInterval?
     private var weightedScore: Int? { videoScoreBreakdown?.weightedScore }
 #if canImport(VideoPickerScoring)
     private var weightedScoreTask: Task<VideoScoreBreakdown?, Never>?
@@ -156,6 +164,7 @@ final class VideoScoringViewModel: ObservableObject {
         runTracker = runTracker.advanced()
         let runID = runTracker.latestRunID
         isScoring = true
+        scoringDuration = nil
 
         // Detached Taskで採点処理を実行（ViewControllerのライフサイクルに依存しない）
         scoringTask = Task.detached { [weak self] in
@@ -252,7 +261,9 @@ final class VideoScoringViewModel: ObservableObject {
             
             guard reader.startReading() else { return }
             
-            startWeightedScoreLoad(for: asset, quality: scoringQuality)
+            if Self.usesVideoWideScore {
+                startWeightedScoreLoad(for: asset, quality: scoringQuality)
+            }
             
             // 早期スキップ戦略の状態管理
             var adaptiveFrameSkip = 1 // フレームスキップ間隔
@@ -366,6 +377,7 @@ final class VideoScoringViewModel: ObservableObject {
             
             // 最終統計ログ
             let processingTime = Date().timeIntervalSince(processingStartTime)
+            scoringDuration = processingTime
             let skipRate = totalFramesRead > 0 ? Double(totalFramesSkipped) / Double(totalFramesRead) * 100 : 0
             let fastSkipRate = totalFramesProcessed > 0 ? Double(fastPersonSkipCount) / Double(totalFramesProcessed) * 100 : 0
             
