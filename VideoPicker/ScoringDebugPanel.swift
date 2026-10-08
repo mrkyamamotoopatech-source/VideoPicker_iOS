@@ -5,22 +5,36 @@
 
 import SwiftUI
 
+/// 候補値の計算結果
+private enum FrameProbeOutcome {
+    /// 計算できた。顔検出が失敗した場合はその内容を添える（画像全体の値は出す）
+    case computed(OriginalFrameProbe, faceDetectionError: String?)
+    /// 画像を描画できず、計算できなかった
+    case renderFailed
+}
+
 /// 候補値の計算を1件ずつ順に行う。4K画像へのVisionが同時に重なって採点を遅らせないようにする
 private actor FrameProbeRunner {
     static let shared = FrameProbeRunner()
 
     /// オリジナル画像で顔を検出し、候補値を求める。順番待ちの間にページがめくられていたらnilを返す
-    func run(_ cgImage: CGImage) -> (probe: OriginalFrameProbe?, faceDetectionError: String?)? {
+    func run(_ cgImage: CGImage) -> FrameProbeOutcome? {
         guard !Task.isCancelled else { return nil }
         let laplacian = SwiftLaplacianVariance()
+        let faces: [ProbeFaceInput]
+        let faceDetectionError: String?
         do {
-            let faces = try VisionFaceProbe.detectFaces(in: cgImage)
-            return (FrameProbe.probe(cgImage: cgImage, faces: faces, laplacian: laplacian), nil)
+            faces = try VisionFaceProbe.detectFaces(in: cgImage)
+            faceDetectionError = nil
         } catch {
             // 顔検出に失敗しても画像全体の値は出し、失敗したことを表示する
-            let probe = FrameProbe.probe(cgImage: cgImage, faces: [], laplacian: laplacian)
-            return (probe, String(describing: error))
+            faces = []
+            faceDetectionError = String(describing: error)
         }
+        guard let probe = FrameProbe.probe(cgImage: cgImage, faces: faces, laplacian: laplacian) else {
+            return .renderFailed
+        }
+        return .computed(probe, faceDetectionError: faceDetectionError)
     }
 }
 
@@ -35,10 +49,9 @@ struct ScoringDebugPanel: View {
     /// 動画全体の点数は採点の途中で届くので、届いた時点で表示を更新する。
     /// ビューモデル全体を監視すると採点中の進捗更新のたびに全ページが再描画されるため、この値だけを受け取る
     @State private var videoBreakdown: VideoScoreBreakdown?
-    /// オリジナル画像で測った候補値。計算が終わるまではnil
-    @State private var probe: OriginalFrameProbe?
-    /// 候補値を求める際の顔検出が失敗した場合の内容。「顔なし」と区別して表示する
-    @State private var faceDetectionError: String?
+    /// オリジナル画像で測った候補値の計算結果。計算が終わるまではnil。
+    /// 失敗も結果として保持し、「計算中」「顔なし」と区別して表示する（再表示のたびに失敗を繰り返さない）
+    @State private var probeOutcome: FrameProbeOutcome?
     /// コピー直後に、ボタンの表示を一時的に切り替える
     @State private var didCopy = false
     /// ボタンの表示を元に戻す処理。続けて押されたときに前の分を取り消す
@@ -72,19 +85,27 @@ struct ScoringDebugPanel: View {
         .onReceive(scoringViewModel.$videoScoreBreakdown) { videoBreakdown = $0 }
         // オリジナル画像が届いたら1回だけ計算する（ページを再表示しても計算し直さない）
         .task(id: originalImage != nil) {
-            guard probe == nil, let cgImage = originalImage?.cgImage,
-                  let result = await FrameProbeRunner.shared.run(cgImage),
+            guard probeOutcome == nil, let cgImage = originalImage?.cgImage,
+                  let outcome = await FrameProbeRunner.shared.run(cgImage),
                   !Task.isCancelled else {
                 return
             }
-            probe = result.probe
-            faceDetectionError = result.faceDetectionError
+            probeOutcome = outcome
         }
     }
 
     private var probeLines: [String] {
-        guard let probe else {
-            return ["計算中、またはオリジナル画像を読み込めなかった"]
+        guard let originalImage else {
+            return ["オリジナル画像の読み込み待ち"]
+        }
+        guard originalImage.cgImage != nil else {
+            return ["失敗: オリジナル画像から画素データを取得できない"]
+        }
+        guard let probeOutcome else {
+            return ["計算中"]
+        }
+        guard case let .computed(probe, faceDetectionError) = probeOutcome else {
+            return ["失敗: オリジナル画像を描画できず計算できなかった"]
         }
         let imageLine = String(
             format: "画像 %.0f×%.0f  色の飽和 %.1f%%  全体の鮮明さ %.1f",
@@ -97,7 +118,10 @@ struct ScoringDebugPanel: View {
             return [imageLine, "顔: 検出に失敗（\(faceDetectionError)）"]
         }
         guard let face = probe.face else {
-            return [imageLine, "顔: 検出なし（Vision）"]
+            let faceLine = probe.detectedFaceCount > 0
+                ? "顔: 失敗（\(probe.detectedFaceCount)件検出したが、範囲を切り出せず測定できなかった）"
+                : "顔: 検出なし（Vision）"
+            return [imageLine, faceLine]
         }
         let qualityText = face.captureQuality.map { String(format: "%.3f", $0) } ?? "取得不可"
         // 採点に使う画像は動画のフレームを正方形に縮めたものなので、その上での顔の大きさも出す。
@@ -113,8 +137,10 @@ struct ScoringDebugPanel: View {
                 face.boundingBox.height * scoringSide
             ),
             String(
-                format: "顔の鮮明さ %.1f  大きさを揃えた鮮明さ %.1f",
+                format: "顔の鮮明さ（原寸、最大%dpx）%.1f  大きさを揃えた鮮明さ（%dpx）%.1f",
+                FrameProbe.maxAnalysisSide,
                 face.sharpness,
+                FrameProbe.normalizedFaceSide,
                 face.sizeNormalizedSharpness
             ),
             String(
@@ -123,7 +149,7 @@ struct ScoringDebugPanel: View {
                 face.saturatedRatio * 100,
                 face.meanLuminance
             ),
-            "顔の撮影品質（Vision）\(qualityText)",
+            "顔の撮影品質（Vision） \(qualityText)",
             "※ 表示画像は採点したフレームから最大0.1秒ずれることがある"
         ]
     }
@@ -187,7 +213,7 @@ struct ScoringDebugPanel: View {
         return [
             Self.finalScoreText(breakdown),
             "品質 \(Self.unit(breakdown.quality))（減点適用後）",
-            "明るさ \(Self.unit(measurements.averageLuminance))  コントラスト \(Self.unit(measurements.contrast))  鮮明さ \(Self.unit(measurements.sharpness))",
+            "明るさ \(Self.unit(measurements.averageLuminance))  コントラスト \(Self.unit(measurements.contrast))  鮮明さ（縮小画像）\(Self.unit(measurements.sharpness))",
             "白飛び \(Self.percent(measurements.overexposedRatio)) → 減点 \(penaltyText)",
             "人物（採用値）\(Self.unit(breakdown.personScore))\(personNote)  人物（推定のみ）\(Self.unit(measurements.heuristicPersonScore))",
             "顔: \(Self.faceText(breakdown.faceAnalysis, mode: breakdown.mode))"

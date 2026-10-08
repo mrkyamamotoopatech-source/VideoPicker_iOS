@@ -16,7 +16,8 @@ struct OriginalFrameProbe: Equatable, Sendable {
         let boundingBox: CGRect
         /// オリジナル画像上での顔の大きさ（ピクセル）
         let pixelSize: CGSize
-        /// 顔領域のラプラシアン分散。値が大きいほど鮮明。顔が小さく写っているほど高く出やすい
+        /// 顔領域のラプラシアン分散。値が大きいほど鮮明。顔が小さく写っているほど高く出やすい。
+        /// 顔領域の長辺がmaxAnalysisSideを超える場合は縮小してから測るので、大きな顔では原寸の値ではない
         let sharpness: Float
         /// 顔領域を一定の大きさに揃えてから測ったラプラシアン分散。顔の大きさによる差を抑えたもの
         let sizeNormalizedSharpness: Float
@@ -36,7 +37,9 @@ struct OriginalFrameProbe: Equatable, Sendable {
     let saturatedRatio: Double
     /// 画像全体のラプラシアン分散
     let wholeSharpness: Float
-    /// 顔がなければnil
+    /// 検出された顔の数
+    let detectedFaceCount: Int
+    /// 顔がない場合と、検出はされたが測定できなかった場合（detectedFaceCountが1以上）はnil
     let face: Face?
 }
 
@@ -122,6 +125,7 @@ enum FrameProbe {
             pixelSize: CGSize(width: cgImage.width, height: cgImage.height),
             saturatedRatio: saturatedRatio(rgba: color.pixels),
             wholeSharpness: laplacian.variance(gray: gray.pixels, width: gray.width, height: gray.height),
+            detectedFaceCount: faces.count,
             face: largestFace.flatMap { faceProbe(of: $0, in: cgImage, laplacian: laplacian) }
         )
     }
@@ -165,7 +169,8 @@ enum FrameProbe {
 
     /// 画像を描画した画素列にする。fixedSideを指定するとその大きさの正方形に揃え、
     /// 指定しなければ長辺がmaxAnalysisSide以下になるように（拡大はせずに）描画する。
-    /// fixedSideでは縦横比を保たず、小さい画像は拡大する。また画像全体は縮小され顔領域は原寸に近いため、
+    /// fixedSideでは縦横比を保たず、小さい画像は拡大する。
+    /// 画像全体は縮小され、顔領域は長辺がmaxAnalysisSide以下なら原寸のまま測るため、
     /// 全体の鮮明さと顔の鮮明さは尺度が違い、値どうしを直接は比べられない
     private static func bitmap(
         of image: CGImage,
