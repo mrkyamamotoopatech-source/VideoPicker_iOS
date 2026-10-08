@@ -20,16 +20,23 @@ struct ScoringDebugPanel: View {
     @State private var probe: OriginalFrameProbe?
     /// 候補値を求める際の顔検出が失敗した場合の内容。「顔なし」と区別して表示する
     @State private var faceDetectionError: String?
+    /// コピー直後に、ボタンの表示を一時的に切り替える
+    @State private var didCopy = false
 
     private static let maxContentHeight: CGFloat = 200
+    private static let copiedFeedbackDuration: Duration = .seconds(1.5)
+    private static let frameSectionTitle = "フレーム"
+    private static let probeSectionTitle = "オリジナル解像度での候補値（採点には未使用）"
+    private static let videoSectionTitle = "動画全体（現在の値）"
 
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    section(title: "フレーム", lines: frameLines)
-                    section(title: "オリジナル解像度での候補値（採点には未使用）", lines: probeLines)
-                    section(title: "動画全体（現在の値）", lines: videoLines)
+                    copyButton
+                    section(title: Self.frameSectionTitle, lines: frameLines)
+                    section(title: Self.probeSectionTitle, lines: probeLines)
+                    section(title: Self.videoSectionTitle, lines: videoLines)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -105,6 +112,38 @@ struct ScoringDebugPanel: View {
             "顔の撮影品質（Vision）\(qualityText)",
             "※ 表示画像は採点したフレームから最大0.1秒ずれることがある"
         ]
+    }
+
+    /// パネルの内容をまとめてクリップボードに入れる（スクリーンショットに収まらないため）
+    private var copyButton: some View {
+        // 開発用の表示なので、翻訳対象（文字列カタログ）に入らないようStringで渡す
+        let title: String = didCopy ? "コピーしました" : "内容をコピー"
+        return Button {
+            UIPasteboard.general.string = copyText
+            didCopy = true
+            Task {
+                try? await Task.sleep(for: Self.copiedFeedbackDuration)
+                didCopy = false
+            }
+        } label: {
+            Label(title, systemImage: didCopy ? "checkmark" : "doc.on.doc")
+                .font(.caption2.weight(.semibold))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+    }
+
+    /// コピーする文面。フレームどうしを比べるための欄を先に、動画全体で共通の値を最後に置く
+    private var copyText: String {
+        let sections = [
+            (Self.frameSectionTitle, frameLines),
+            (Self.probeSectionTitle, probeLines),
+            (Self.videoSectionTitle, videoLines)
+        ]
+        let body = sections.map { title, lines in
+            (["[\(title)]"] + lines).joined(separator: "\n")
+        }
+        return (["時刻 \(frame.timeLabel)  採点結果 \(frame.score)"] + body).joined(separator: "\n\n")
     }
 
     private func section(title: String, lines: [String]) -> some View {
