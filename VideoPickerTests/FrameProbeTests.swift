@@ -1,0 +1,106 @@
+//
+//  FrameProbeTests.swift
+//  VideoPickerTests
+//
+
+import Testing
+import UIKit
+@testable import VideoPicker
+
+struct FrameProbeTests {
+
+    /// RGBAの画素列を作る
+    private func rgba(_ pixels: [(UInt8, UInt8, UInt8)]) -> [UInt8] {
+        pixels.flatMap { [$0.0, $0.1, $0.2, 255] }
+    }
+
+    private let laplacian = SwiftLaplacianVariance()
+    /// ポートレート写真の顔を含む範囲（正規化座標）
+    private let faceBox = CGRect(x: 0.25, y: 0.1, width: 0.5, height: 0.5)
+
+    @Test func saturatedRatioCountsPixelsWithAnyClippedChannel() {
+        // 青だけが飽和した画素は輝度が低いが、色としては飛んでいる
+        let pixels = rgba([(0, 0, 255), (128, 128, 128), (255, 255, 255), (10, 200, 249)])
+
+        #expect(FrameProbe.saturatedRatio(rgba: pixels) == 0.5)
+    }
+
+    @Test func saturatedRatioIsZeroForEmptyInput() {
+        #expect(FrameProbe.saturatedRatio(rgba: []) == 0)
+    }
+
+    @Test func varianceIsZeroForUniformPixels() {
+        #expect(FrameProbe.variance(gray: [UInt8](repeating: 77, count: 16)) == 0)
+    }
+
+    @Test func varianceMeasuresSpreadOfPixelValues() {
+        // 0と255が半分ずつ: 平均127.5、分散127.5²
+        #expect(FrameProbe.variance(gray: [0, 255, 0, 255]) == 16256.25)
+    }
+
+    @Test func fullySaturatedBlueImageIsReportedAsSaturated() throws {
+        let cgImage = try #require(TestImages.flat(color: .blue).cgImage)
+
+        let probe = try #require(FrameProbe.probe(cgImage: cgImage, faces: [], laplacian: laplacian))
+
+        #expect(probe.saturatedRatio == 1)
+        #expect(probe.face == nil)
+    }
+
+    @Test func reportsFaceSizeInOriginalPixels() throws {
+        let cgImage = try #require(try TestImages.portrait().cgImage)
+        let faces = [DetectedFace(boundingBox: faceBox, confidence: 0.9)]
+
+        let probe = try #require(FrameProbe.probe(cgImage: cgImage, faces: faces, laplacian: laplacian))
+        let face = try #require(probe.face)
+
+        #expect(abs(face.pixelSize.width - CGFloat(cgImage.width) * 0.5) <= 1)
+        #expect(abs(face.pixelSize.height - CGFloat(cgImage.height) * 0.5) <= 1)
+        #expect(face.boundingBox == faceBox)
+    }
+
+    @Test func blurredFaceScoresLowerThanSharpFace() throws {
+        let sharpImage = try TestImages.portrait()
+        let sharp = try #require(sharpImage.cgImage)
+        let blurred = try #require(try TestImages.blurred(sharpImage, radius: 4).cgImage)
+        let faces = [DetectedFace(boundingBox: faceBox, confidence: 0.9)]
+
+        let sharpFace = try #require(FrameProbe.probe(cgImage: sharp, faces: faces, laplacian: laplacian)?.face)
+        let blurredFace = try #require(FrameProbe.probe(cgImage: blurred, faces: faces, laplacian: laplacian)?.face)
+
+        #expect(blurredFace.sharpness < sharpFace.sharpness)
+        #expect(blurredFace.normalizedSharpness < sharpFace.normalizedSharpness)
+    }
+
+    @Test func blurredFrameHasLowerWholeSharpness() throws {
+        let sharpImage = try TestImages.portrait()
+        let sharp = try #require(sharpImage.cgImage)
+        let blurred = try #require(try TestImages.blurred(sharpImage, radius: 4).cgImage)
+
+        let sharpProbe = try #require(FrameProbe.probe(cgImage: sharp, faces: [], laplacian: laplacian))
+        let blurredProbe = try #require(FrameProbe.probe(cgImage: blurred, faces: [], laplacian: laplacian))
+
+        #expect(blurredProbe.wholeSharpness < sharpProbe.wholeSharpness)
+    }
+
+    @Test func usesLargestFaceWhenMultipleFacesExist() throws {
+        let cgImage = try #require(try TestImages.portrait().cgImage)
+        let small = DetectedFace(boundingBox: CGRect(x: 0, y: 0, width: 0.1, height: 0.1), confidence: 0.9)
+        let large = DetectedFace(boundingBox: faceBox, confidence: 0.6)
+
+        let probe = try #require(FrameProbe.probe(cgImage: cgImage, faces: [small, large], laplacian: laplacian))
+
+        #expect(probe.face?.boundingBox == faceBox)
+    }
+
+    @Test func normalizedSharpnessIsZeroWhenFaceHasNoContrast() {
+        let face = OriginalFrameProbe.Face(
+            boundingBox: .zero,
+            pixelSize: .zero,
+            sharpness: 0,
+            contrast: 0
+        )
+
+        #expect(face.normalizedSharpness == 0)
+    }
+}
