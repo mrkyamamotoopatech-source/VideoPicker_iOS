@@ -171,6 +171,10 @@ struct FrameDetailView: View {
     @State private var loadingImages: Set<Int> = [] // 読み込み中のインデックス
     @StateObject private var viewModel = FrameDetailViewModel()
     @StateObject private var adManager = InterstitialAdManager.shared
+#if DEBUG
+    /// 採点の詳細パネルの開閉。ページをめくっても状態を保つ
+    @State private var showsScoringDetails = true
+#endif
 
     init(frames: [ScoredFrame], selectedIndex: Int, scoringViewModel: VideoScoringViewModel) {
         self.frames = frames
@@ -207,6 +211,14 @@ struct FrameDetailView: View {
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .padding(.bottom, 16)
+
+#if DEBUG
+                        ScoringDebugPanel(
+                            frame: frames[index],
+                            scoringViewModel: scoringViewModel,
+                            isExpanded: $showsScoringDetails
+                        )
+#endif
                     }
                     .tag(index)
                     .onAppear {
