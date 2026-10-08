@@ -12,12 +12,21 @@ import UIKit
 import VideoPickerScoring
 #endif
 
+/// 動作確認用のログ。Debugビルドでのみ出力する
+private func debugLog(_ message: @autoclosure () -> String) {
+#if DEBUG
+    print(message())
+#endif
+}
+
 struct ScoredFrame: Identifiable {
     let id = UUID()
     let image: UIImage
     let time: CMTime
     let score: Int
     var isSegmentBest: Bool = false // 区間内最高得点フラグ
+    /// 点数の内訳（開発用の詳細表示に使う）。採点を省略したフレームではnil
+    var breakdown: FrameScoreBreakdown? = nil
 
     var timeLabel: String {
         formatTimestamp(time)
@@ -89,9 +98,11 @@ final class VideoScoringViewModel: ObservableObject {
     private var scoringTask: Task<Void, Never>?
     /// 採点の実行ごとの通し番号。古いタスクの終了処理を見分けるために使う
     private var runTracker = ScoringRunTracker()
-    private var weightedScore: Int?
+    /// 動画全体の点数の内訳。C++コアでの採点が終わるまではnil
+    @Published private(set) var videoScoreBreakdown: VideoScoreBreakdown?
+    private var weightedScore: Int? { videoScoreBreakdown?.weightedScore }
 #if canImport(VideoPickerScoring)
-    private var weightedScoreTask: Task<Int?, Never>?
+    private var weightedScoreTask: Task<VideoScoreBreakdown?, Never>?
 #endif
 
     private let asset: PHAsset
@@ -165,7 +176,7 @@ final class VideoScoringViewModel: ObservableObject {
         weightedScoreTask?.cancel()
         weightedScoreTask = nil
 #endif
-        weightedScore = nil
+        videoScoreBreakdown = nil
         isScoring = false
     }
 
@@ -255,7 +266,7 @@ final class VideoScoringViewModel: ObservableObject {
             var totalFramesSkipped = 0
             var fastPersonSkipCount = 0
             
-            print("🚀 [高速化開始] モード: \(scoringMode == .person ? "人物" : "風景") - 早期スキップ戦略有効")
+            debugLog("🚀 [高速化開始] モード: \(scoringMode == .person ? "人物" : "風景") - 早期スキップ戦略有効")
             
             // メモリ効率的なバッチ処理
             let batchSize = 20
@@ -333,7 +344,7 @@ final class VideoScoringViewModel: ObservableObject {
                     adaptiveFrameSkip = skipInfo.adaptiveFrameSkip
                     
                     if oldSkip != adaptiveFrameSkip {
-                        print("⚡ [フレームスキップ変更] \(oldSkip) → \(adaptiveFrameSkip) (低スコア連続: \(lowScoreStreak))")
+                        debugLog("⚡ [フレームスキップ変更] \(oldSkip) → \(adaptiveFrameSkip) (低スコア連続: \(lowScoreStreak))")
                     }
                     
                     framesProcessedSinceSkip = 0
@@ -358,13 +369,13 @@ final class VideoScoringViewModel: ObservableObject {
             let skipRate = totalFramesRead > 0 ? Double(totalFramesSkipped) / Double(totalFramesRead) * 100 : 0
             let fastSkipRate = totalFramesProcessed > 0 ? Double(fastPersonSkipCount) / Double(totalFramesProcessed) * 100 : 0
             
-            print("📊 [高速化統計]")
-            print("  処理時間: \(String(format: "%.2f", processingTime))秒")
-            print("  総読み込み: \(totalFramesRead)フレーム")
-            print("  実際処理: \(totalFramesProcessed)フレーム")
-            print("  間隔スキップ: \(totalFramesSkipped)フレーム (\(String(format: "%.1f", skipRate))%)")
-            print("  人物なしスキップ: \(fastPersonSkipCount)フレーム (\(String(format: "%.1f", fastSkipRate))%)")
-            print("  処理効率: \(String(format: "%.1f", Double(totalFramesProcessed) / processingTime))fps")
+            debugLog("📊 [高速化統計]")
+            debugLog("  処理時間: \(String(format: "%.2f", processingTime))秒")
+            debugLog("  総読み込み: \(totalFramesRead)フレーム")
+            debugLog("  実際処理: \(totalFramesProcessed)フレーム")
+            debugLog("  間隔スキップ: \(totalFramesSkipped)フレーム (\(String(format: "%.1f", skipRate))%)")
+            debugLog("  人物なしスキップ: \(fastPersonSkipCount)フレーム (\(String(format: "%.1f", fastSkipRate))%)")
+            debugLog("  処理効率: \(String(format: "%.1f", Double(totalFramesProcessed) / processingTime))fps")
             if scoringMode == .person {
                 logPersonDetectionSummary(context: "フレーム採点")
             }
@@ -385,13 +396,13 @@ final class VideoScoringViewModel: ObservableObject {
                 let sortedFrames = allFrames.sorted { CMTimeCompare($0.time, $1.time) < 0 }
                 
                 // 最終的に区間ベストフラグを設定
-                print("🔧 [最終処理] 区間ベストフラグを設定中: \(sortedFrames.count)枚")
+                debugLog("🔧 [最終処理] 区間ベストフラグを設定中: \(sortedFrames.count)枚")
                 let maxKeepFrames = 200 // 明示的に200枚制限
                 self.scoredFrames = self.selectTimeBalancedFrames(sortedFrames, maxCount: min(maxKeepFrames, sortedFrames.count))
                 
                 // デバッグ: 星がついたフレーム数をカウント
                 let starredCount = self.scoredFrames.filter { $0.isSegmentBest }.count
-                print("⭐ [最終結果] 星付きフレーム数: \(starredCount)枚")
+                debugLog("⭐ [最終結果] 星付きフレーム数: \(starredCount)枚")
                 
                 // 最低限1つは表示
                 if self.scoredFrames.isEmpty && !topFrames.isEmpty {
@@ -430,8 +441,8 @@ final class VideoScoringViewModel: ObservableObject {
         
         var result: [ScoredFrame] = []
         
-        print("🎯 [時間軸バランス選択] 総フレーム数: \(frames.count) → \(maxCount)枚に制限")
-        print("   区間数: \(segmentCount), 区間あたり: \(framesPerSegment)枚")
+        debugLog("🎯 [時間軸バランス選択] 総フレーム数: \(frames.count) → \(maxCount)枚に制限")
+        debugLog("   区間数: \(segmentCount), 区間あたり: \(framesPerSegment)枚")
         
         for i in 0..<segmentCount {
             let segmentStart = firstTime + Double(i) * segmentDuration
@@ -456,7 +467,7 @@ final class VideoScoringViewModel: ObservableObject {
                 result.append(bestFrameWithFlag)
                 result.append(contentsOf: selectedFromSegment.dropFirst())
                 
-                print("   ⭐ 区間\(i+1)のベスト: \(bestFrame.score)点 (\(formatTimestamp(bestFrame.time))) - isSegmentBest=\(bestFrameWithFlag.isSegmentBest)")
+                debugLog("   ⭐ 区間\(i+1)のベスト: \(bestFrame.score)点 (\(formatTimestamp(bestFrame.time))) - isSegmentBest=\(bestFrameWithFlag.isSegmentBest)")
             } else {
                 result.append(contentsOf: selectedFromSegment)
             }
@@ -464,14 +475,14 @@ final class VideoScoringViewModel: ObservableObject {
             if !selectedFromSegment.isEmpty {
                 let segmentMinutes = Int(segmentStart / 60)
                 let segmentSeconds = Int(segmentStart.truncatingRemainder(dividingBy: 60))
-                print("   区間\(i+1) (\(segmentMinutes):\(String(format: "%02d", segmentSeconds))~): \(selectedFromSegment.count)枚選択 (最高\(selectedFromSegment.first?.score ?? 0)点)")
+                debugLog("   区間\(i+1) (\(segmentMinutes):\(String(format: "%02d", segmentSeconds))~): \(selectedFromSegment.count)枚選択 (最高\(selectedFromSegment.first?.score ?? 0)点)")
             }
         }
         
         // 時間順でソートして返却
         let finalResult = result.sorted { CMTimeCompare($0.time, $1.time) < 0 }
         
-        print("📊 [選択完了] 最終的に\(finalResult.count)枚を時間軸バランスで選択")
+        debugLog("📊 [選択完了] 最終的に\(finalResult.count)枚を時間軸バランスで選択")
         return finalResult
     }
     
@@ -548,17 +559,18 @@ final class VideoScoringViewModel: ObservableObject {
                         // 早期スキップ戦略: 人物モードで顔も人物らしさもない場合は50点で即リターン
                         if currentScoringMode == .person && !hasFace && !self.hasPersonLikeContent(image) {
                             let timestamp = CMTimeGetSeconds(time)
-                            print("🏃‍♀️ [人物なしスキップ] \(String(format: "%.2f", timestamp))秒 → 50点")
+                            debugLog("🏃‍♀️ [人物なしスキップ] \(String(format: "%.2f", timestamp))秒 → 50点")
                             return (frame: ScoredFrame(image: image, time: time, score: 50), isFastSkip: true)
                         }
                         
-                        let score = self.score(
+                        let frame = self.scoredFrame(
                             for: image,
+                            time: time,
                             weightedScore: currentWeightedScore,
                             mode: currentScoringMode,
                             faceAnalysis: faceAnalysis
                         )
-                        return (frame: ScoredFrame(image: image, time: time, score: score), isFastSkip: false)
+                        return (frame: frame, isFastSkip: false)
                     }
                 }
             }
@@ -579,13 +591,13 @@ final class VideoScoringViewModel: ObservableObject {
                         // 連続3回低スコアの場合は0.5秒スキップ（30fps想定で15フレーム）
                         if currentLowScoreStreak >= 3 && newAdaptiveFrameSkip == 1 {
                             let timestamp = CMTimeGetSeconds(frame.time)
-                            print("🐌 [低スコア検出] \(String(format: "%.2f", timestamp))秒 - 連続\(currentLowScoreStreak)回低スコア → フレームスキップ15")
+                            debugLog("🐌 [低スコア検出] \(String(format: "%.2f", timestamp))秒 - 連続\(currentLowScoreStreak)回低スコア → フレームスキップ15")
                             newAdaptiveFrameSkip = 15
                         }
                     } else {
                         if currentLowScoreStreak > 0 && newAdaptiveFrameSkip > 1 {
                             let timestamp = CMTimeGetSeconds(frame.time)
-                            print("🚀 [高スコア復帰] \(String(format: "%.2f", timestamp))秒 - スコア\(frame.score) → 全フレーム処理再開")
+                            debugLog("🚀 [高スコア復帰] \(String(format: "%.2f", timestamp))秒 - スコア\(frame.score) → 全フレーム処理再開")
                         }
                         currentLowScoreStreak = 0
                         newAdaptiveFrameSkip = 1 // 高スコア時は全フレーム処理
@@ -651,13 +663,13 @@ final class VideoScoringViewModel: ObservableObject {
                     guard let self = self else { return nil }
                     return autoreleasepool {
                         let faceAnalysis = currentScoringMode == .person ? self.personBlurScorer?.analyze(image) : nil
-                        let score = self.score(
+                        return self.scoredFrame(
                             for: image,
+                            time: time,
                             weightedScore: currentWeightedScore,
                             mode: currentScoringMode,
                             faceAnalysis: faceAnalysis
                         )
-                        return ScoredFrame(image: image, time: time, score: score)
                     }
                 }
             }
@@ -754,7 +766,7 @@ final class VideoScoringViewModel: ObservableObject {
     private func startWeightedScoreLoad(for asset: AVAsset, quality: ScoringQuality) {
 #if canImport(VideoPickerScoring)
         weightedScoreTask?.cancel()
-        weightedScore = nil
+        videoScoreBreakdown = nil
         let mode = scoringMode
         let scorer = personBlurScorer
         let task = Task.detached { [asset] in
@@ -763,10 +775,10 @@ final class VideoScoringViewModel: ObservableObject {
         weightedScoreTask = task
         Task { [weak self] in
             guard let self else { return }
-            let score = await task.value
+            let breakdown = await task.value
             if Task.isCancelled { return }
             await MainActor.run {
-                self.weightedScore = score
+                self.videoScoreBreakdown = breakdown
             }
         }
 #endif
@@ -780,130 +792,33 @@ final class VideoScoringViewModel: ObservableObject {
     /// 動作確認用: 顔検出の利用状況を出力する。検出器が使えなかった場合もその旨を出す
     private nonisolated static func logPersonDetectionSummary(_ scorer: PersonBlurScorer?, context: String) {
         guard let scorer else {
-            print("⚠️ [PersonDetection] 顔検出は無効（初期化失敗）。\(context)は従来の人物判定のみで実行")
+            debugLog("⚠️ [PersonDetection] 顔検出は無効（初期化失敗）。\(context)は従来の人物判定のみで実行")
             return
         }
         scorer.logSummary(context: context)
     }
 
-    private nonisolated func score(
+    /// フレーム1枚を採点する。画像を読めない場合はフレーム単体を0点として扱い、内訳は付けない
+    private nonisolated func scoredFrame(
         for image: UIImage,
+        time: CMTime,
         weightedScore: Int?,
         mode: ScoringMode,
         faceAnalysis: FrameFaceAnalysis?
-    ) -> Int {
-        let frameScore = fallbackScore(for: image, mode: mode, faceAnalysis: faceAnalysis)
-        guard let weightedScore else { return frameScore }
-        let blended = (Double(weightedScore) * 0.7 + Double(frameScore) * 0.3).rounded()
-        return min(100, max(0, Int(blended)))
+    ) -> ScoredFrame {
+        guard let cgImage = image.cgImage, let luminance = FrameScoring.luminanceGrid(of: cgImage) else {
+            let score = FrameScoring.finalScore(frameScore: 0, videoScore: weightedScore)
+            return ScoredFrame(image: image, time: time, score: score)
+        }
+        let breakdown = FrameScoring.breakdown(
+            measurements: FrameScoring.measurements(luminance: luminance),
+            mode: mode,
+            faceAnalysis: faceAnalysis,
+            videoScore: weightedScore
+        )
+        return ScoredFrame(image: image, time: time, score: breakdown.finalScore, breakdown: breakdown)
     }
 
-    private nonisolated func fallbackScore(for image: UIImage, mode: ScoringMode, faceAnalysis: FrameFaceAnalysis?) -> Int {
-        guard let cgImage = image.cgImage else { return 0 }
-        let targetSize = 32
-        let bytesPerPixel = 4
-        let bytesPerRow = targetSize * bytesPerPixel
-        var pixels = [UInt8](repeating: 0, count: targetSize * targetSize * bytesPerPixel)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let context = CGContext(
-            data: &pixels,
-            width: targetSize,
-            height: targetSize,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return 0
-        }
-        context.interpolationQuality = .low
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetSize, height: targetSize))
-
-        var luminance = [Double](repeating: 0, count: targetSize * targetSize)
-        var sum = Double(0)
-        var sumSquares = Double(0)
-        for index in 0..<targetSize * targetSize {
-            let offset = index * bytesPerPixel
-            let red = Double(pixels[offset]) / 255.0
-            let green = Double(pixels[offset + 1]) / 255.0
-            let blue = Double(pixels[offset + 2]) / 255.0
-            let value = red * 0.2126 + green * 0.7152 + blue * 0.0722
-            luminance[index] = value
-            sum += value
-            sumSquares += value * value
-        }
-
-        let count = Double(luminance.count)
-        let average = sum / count
-        let variance = max(0, (sumSquares / count) - (average * average))
-        let contrast = min(variance / 0.05, 1)
-
-        // より厳密なエッジ検出（ラプラシアンフィルタベース）
-        var laplacianSum = Double(0)
-        var laplacianCount = Double(0)
-        
-        for y in 1..<(targetSize - 1) {
-            for x in 1..<(targetSize - 1) {
-                let center = y * targetSize + x
-                let current = luminance[center]
-                
-                // ラプラシアンフィルタ（8近傍）
-                let neighbors = [
-                    luminance[center - targetSize - 1], luminance[center - targetSize], luminance[center - targetSize + 1],
-                    luminance[center - 1], luminance[center + 1],
-                    luminance[center + targetSize - 1], luminance[center + targetSize], luminance[center + targetSize + 1]
-                ]
-                
-                let laplacian = abs(8.0 * current - neighbors.reduce(0, +))
-                laplacianSum += laplacian
-                laplacianCount += 1
-            }
-        }
-        
-        let laplacianAverage = laplacianCount > 0 ? laplacianSum / laplacianCount : 0
-        let edge = min(laplacianAverage / 0.3, 1) // より高い閾値でシャープネスを厳格判定
-
-        // 白飛び検出（高輝度ピクセルの割合）
-        let overexposurePenalty = calculateOverexposurePenalty(luminance: luminance)
-        
-        // ボケ検出（エッジの鮮明度）- より厳密な基準
-        let sharpnessScore = min(edge / 0.25, 1.0) // より高い閾値でボケ画像を厳しく判定
-        
-        // 人物スコア: 顔検出の結果があれば顔の鮮明さを優先し、なければ従来のヒューリスティックを使う
-        let heuristicPersonScore = calculatePersonHeuristic(luminance: luminance, targetSize: targetSize)
-        let centerPersonScore = faceAnalysis.map { analysis in
-            PersonScoring.presenceScore(faceSharpness: analysis.faceSharpness, heuristicScore: heuristicPersonScore)
-        } ?? heuristicPersonScore
-        
-        let quality: Double
-        switch mode {
-        case .person:
-            // 人物モード: シャープネスを最重要視（ボケ画像を厳しく評価）
-            let baseQuality = (0.10 * average) + (0.15 * contrast) + (0.55 * sharpnessScore) + (0.20 * centerPersonScore)
-            quality = baseQuality * (1.0 - overexposurePenalty) // 白飛びでペナルティ
-        case .scenery:
-            // 風景モード: 全体品質を重視
-            quality = (0.4 * average) + (0.4 * contrast) + (0.2 * sharpnessScore)
-        }
-        
-        let score = 55 + Int((quality * 45).rounded())
-        return min(100, max(0, score))
-    }
-    
-    private nonisolated func calculateOverexposurePenalty(luminance: [Double]) -> Double {
-        // 白飛び（過露出）を検出
-        let overexposedCount = luminance.filter { $0 > 0.9 }.count
-        let overexposedRatio = Double(overexposedCount) / Double(luminance.count)
-        
-        // 20%以上が白飛びしている場合は大きなペナルティ
-        if overexposedRatio > 0.2 {
-            return min(overexposedRatio, 0.8) // 最大80%のペナルティ
-        } else if overexposedRatio > 0.1 {
-            return overexposedRatio * 0.5 // 軽微なペナルティ
-        }
-        return 0.0
-    }
-    
     // 早期スキップ用の軽量人物検出（16x16で高速チェック）
     private nonisolated func hasPersonLikeContent(_ image: UIImage) -> Bool {
         guard let cgImage = image.cgImage else { return false }
@@ -967,11 +882,13 @@ final class VideoScoringViewModel: ObservableObject {
         let totalCenterPixels = (radius * 2) * (radius * 2)
         let hasPersonContent = validPixels > totalCenterPixels / 2
         
+#if DEBUG
         // デバッグ用: 10%の確率でログ出力（大量ログを避けるため）
         if Int.random(in: 1...10) == 1 {
             let validRatio = Double(validPixels) / Double(totalCenterPixels) * 100
-            print("👁️ [軽量人物検出] 有効ピクセル: \(validPixels)/\(totalCenterPixels) (\(String(format: "%.1f", validRatio))%) → \(hasPersonContent ? "人物あり" : "人物なし")")
+            debugLog("👁️ [軽量人物検出] 有効ピクセル: \(validPixels)/\(totalCenterPixels) (\(String(format: "%.1f", validRatio))%) → \(hasPersonContent ? "人物あり" : "人物なし")")
         }
+#endif
         
         return hasPersonContent
     }
@@ -985,74 +902,13 @@ final class VideoScoringViewModel: ObservableObject {
         return String(format: "%d:%02d", minutes, remainingSeconds)
     }
     
-    private nonisolated func calculatePersonHeuristic(luminance: [Double], targetSize: Int) -> Double {
-        // 中央部分に人物がいる可能性をヒューリスティックに計算（改良版）
-        let centerX = targetSize / 2
-        let centerY = targetSize / 2
-        let radius = targetSize / 4
-        
-        var centerVariance = 0.0
-        var centerSum = 0.0
-        var centerCount = 0
-        var validPixels = 0 // 白飛びしていないピクセル数
-        
-        // 中央部の輝度分散を計算（白飛びピクセルを除外）
-        for y in (centerY - radius)..<(centerY + radius) {
-            for x in (centerX - radius)..<(centerX + radius) {
-                if y >= 0 && y < targetSize && x >= 0 && x < targetSize {
-                    let index = y * targetSize + x
-                    let value = luminance[index]
-                    
-                    // 白飛び（>0.9）や真っ黒（<0.1）なピクセルは除外
-                    if value > 0.1 && value < 0.9 {
-                        centerSum += value
-                        validPixels += 1
-                    }
-                    centerCount += 1
-                }
-            }
-        }
-        
-        // 有効なピクセルが少なすぎる場合は低評価
-        if validPixels < centerCount / 2 {
-            return 0.1
-        }
-        
-        if validPixels > 0 {
-            let centerMean = centerSum / Double(validPixels)
-            var sumSquares = 0.0
-            
-            for y in (centerY - radius)..<(centerY + radius) {
-                for x in (centerX - radius)..<(centerX + radius) {
-                    if y >= 0 && y < targetSize && x >= 0 && x < targetSize {
-                        let index = y * targetSize + x
-                        let value = luminance[index]
-                        
-                        if value > 0.1 && value < 0.9 {
-                            let diff = value - centerMean
-                            sumSquares += diff * diff
-                        }
-                    }
-                }
-            }
-            centerVariance = sumSquares / Double(validPixels)
-            
-            // 適度な分散（0.02-0.08）が人物らしい
-            if centerVariance >= 0.02 && centerVariance <= 0.08 {
-                return min(centerVariance / 0.05, 1.0)
-            }
-        }
-        
-        return 0.2 // デフォルト低評価
-    }
-
 #if canImport(VideoPickerScoring)
     private nonisolated static func computeWeightedScore(
         from asset: AVAsset,
         mode: ScoringMode,
         quality: ScoringQuality,
         personBlurScorer: PersonBlurScorer?
-    ) async -> Int? {
+    ) async -> VideoScoreBreakdown? {
         if Task.isCancelled { return nil }
         guard let track = try? await asset.loadTracks(withMediaType: .video).first else {
             return nil
@@ -1076,9 +932,12 @@ final class VideoScoringViewModel: ObservableObject {
             }
 
             var config = VideoPickerScoring.defaultConfig()
+#if DEBUG
+            // フレームごとの指標をstderrに出す（量が多いのでDebugビルドのみ）
             config.log_frame_details = 1
+#endif
             let scorer = try VideoPickerScoring(config: config)
-            print("📊 [VideoScoring] 動画採点を開始: モード=\(mode == .person ? "人物検出" : "風景")")
+            debugLog("📊 [VideoScoring] 動画採点を開始: モード=\(mode == .person ? "人物検出" : "風景")")
 
             let chunkSize = 12
             var frames: [FrameInput] = []
@@ -1120,16 +979,16 @@ final class VideoScoringViewModel: ObservableObject {
                         personBlurScores.count
                     )
                     result = try scorer.analyze(frames: frames, personBlurScores: personBlurScores)
-                    print("🎯 [PersonMode] フレーム\(frames.count)枚の採点完了 - person_blur含む総合採点")
+                    debugLog("🎯 [PersonMode] フレーム\(frames.count)枚の採点完了 - person_blur含む総合採点")
                 case .scenery:
                     result = try scorer.analyze(frames: frames)
-                    print("🌅 [SceneryMode] フレーム\(frames.count)枚の採点完了 - OpenCVなしの基本採点")
+                    debugLog("🌅 [SceneryMode] フレーム\(frames.count)枚の採点完了 - OpenCVなしの基本採点")
                 }
                 
                 // 採点結果の詳細ログ
-                print("📈 [採点結果] 平均スコア:")
+                debugLog("📈 [採点結果] 平均スコア:")
                 for item in result.mean {
-                    print("  - \(item.id): score=\(String(format: "%.3f", item.score)), raw=\(String(format: "%.3f", item.raw))")
+                    debugLog("  - \(item.id): score=\(String(format: "%.3f", item.score)), raw=\(String(format: "%.3f", item.raw))")
                 }
                 
                 merge(result, frameCount: frames.count)
@@ -1174,17 +1033,21 @@ final class VideoScoringViewModel: ObservableObject {
                 return VideoQualityItem(id: id, score: meanScore, raw: meanRaw)
             }
             NSLog("VideoPickerScoring analyze succeeded: meanCount=%d", meanItems.count)
-            let score = Self.weightedScore(from: meanItems, mode: mode)
+            let breakdown = VideoScoring.breakdown(
+                metrics: meanItems.map { (id: $0.id, score: $0.score, raw: $0.raw) },
+                mode: mode
+            )
+            let score = breakdown.weightedScore
             
-            print("✅ [動画採点完了] モード: \(mode == .person ? "人物検出" : "風景"), 総フレーム数: \(totalFrames)")
+            debugLog("✅ [動画採点完了] モード: \(mode == .person ? "人物検出" : "風景"), 総フレーム数: \(totalFrames)")
             // MediaPipe / OpenCVが実際に呼ばれた回数を出す（風景モードでは顔検出を行わない）
             if mode == .person {
                 logPersonDetectionSummary(personBlurScorer, context: "動画全体の採点")
             }
-            print("🏆 [最終スコア] 加重スコア: \(score ?? 0)")
+            debugLog("🏆 [最終スコア] 加重スコア: \(score ?? 0)")
             
             Self.logScoringDetails(items: meanItems, weightedScore: score, mode: mode)
-            return score
+            return breakdown
         } catch {
             if case let VideoPickerScoringError.analyzeFailed(code) = error {
                 let message = Self.videoPickerScoringErrorMessage(for: code)
@@ -1202,37 +1065,6 @@ final class VideoScoringViewModel: ObservableObject {
 #endif
 
 #if canImport(VideoPickerScoring)
-    private nonisolated static func weightedScore(from items: [VideoQualityItem], mode: ScoringMode) -> Int? {
-        let weights: [String: Float]
-        switch mode {
-        case .person:
-            weights = [
-                "sharpness": 0.15,
-                "motion_blur": 0.20,
-                "exposure": 0.10,
-                "noise": 0.05,
-                "person_blur": 0.50
-            ]
-        case .scenery:
-            weights = [
-                "sharpness": 0.40,
-                "motion_blur": 0.10,
-                "exposure": 0.40,
-                "noise": 0.08,
-                "person_blur": 0.02
-            ]
-        }
-        let scores = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.score) })
-        let requiredKeys = ["sharpness", "motion_blur", "exposure", "noise", "person_blur"]
-        guard requiredKeys.allSatisfy({ scores[$0] != nil }) else { return nil }
-
-        let total = weights.reduce(Float(0)) { partial, item in
-            let score = max(0, min(scores[item.key] ?? 0, 1))
-            return partial + score * item.value
-        }
-        return Int((total * 100).rounded())
-    }
-
     private nonisolated static func logScoringDetails(items: [VideoQualityItem], weightedScore: Int?, mode: ScoringMode) {
         let detailString = items
             .map {
