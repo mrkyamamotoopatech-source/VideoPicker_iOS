@@ -3,10 +3,10 @@
 //  VideoPicker
 //
 
-#if DEBUG
 import SwiftUI
 
-/// Debugビルド専用: フレーム詳細画面に、点数の内訳（フレーム単体と動画全体）を表示する
+/// 開発用: フレーム詳細画面に、点数の内訳（フレーム単体と動画全体）を表示する。
+/// 表示するかどうかは呼び出し側がDeveloperBuild.isEnabledで決める
 struct ScoringDebugPanel: View {
     let frame: ScoredFrame
     let scoringViewModel: VideoScoringViewModel
@@ -28,7 +28,7 @@ struct ScoringDebugPanel: View {
             }
             .frame(maxHeight: Self.maxContentHeight)
         } label: {
-            Text("採点の詳細（Debug）")
+            Text("採点の詳細（開発用）")
                 .font(.caption.weight(.semibold))
         }
         .padding(.horizontal, 16)
@@ -111,4 +111,3 @@ struct ScoringDebugPanel: View {
         return analysis.faceSharpness.map { String(format: "あり（鮮明さ %.1f）", $0) } ?? "あり（鮮明さ評価不能）"
     }
 }
-#endif

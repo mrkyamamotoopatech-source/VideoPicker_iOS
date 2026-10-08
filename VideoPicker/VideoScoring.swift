@@ -5,7 +5,7 @@
 
 import Foundation
 
-/// 動画全体の点数と、その計算の内訳。Debugビルドの詳細表示に使う
+/// 動画全体の点数と、その計算の内訳。開発用の詳細表示に使う
 struct VideoScoreBreakdown: Equatable, Sendable {
     /// C++コアの指標1つ分（全フレームの平均）
     struct Metric: Equatable, Sendable, Identifiable {

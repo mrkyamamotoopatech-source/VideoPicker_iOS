@@ -20,7 +20,7 @@ struct FrameMeasurements: Equatable, Sendable {
     let heuristicPersonScore: Double
 }
 
-/// 1フレームの点数と、その計算の内訳。Debugビルドの詳細表示に使う
+/// 1フレームの点数と、その計算の内訳。開発用の詳細表示に使う
 struct FrameScoreBreakdown: Equatable, Sendable {
     let mode: ScoringMode
     let measurements: FrameMeasurements

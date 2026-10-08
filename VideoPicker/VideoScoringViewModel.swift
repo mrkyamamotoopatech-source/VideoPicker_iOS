@@ -25,7 +25,7 @@ struct ScoredFrame: Identifiable {
     let time: CMTime
     let score: Int
     var isSegmentBest: Bool = false // 区間内最高得点フラグ
-    /// 点数の内訳（Debugビルドの詳細表示用）。採点を省略したフレームではnil
+    /// 点数の内訳（開発用の詳細表示に使う）。採点を省略したフレームではnil
     var breakdown: FrameScoreBreakdown? = nil
 
     var timeLabel: String {
