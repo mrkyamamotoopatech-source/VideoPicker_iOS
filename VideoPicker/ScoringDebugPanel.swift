@@ -9,19 +9,24 @@ import SwiftUI
 /// 表示するかどうかは呼び出し側がDeveloperBuild.isEnabledで決める
 struct ScoringDebugPanel: View {
     let frame: ScoredFrame
+    /// 詳細画面が読み込んだオリジナル解像度の画像。読み込み中はnil
+    let originalImage: UIImage?
     let scoringViewModel: VideoScoringViewModel
     @Binding var isExpanded: Bool
     /// 動画全体の点数は採点の途中で届くので、届いた時点で表示を更新する。
     /// ビューモデル全体を監視すると採点中の進捗更新のたびに全ページが再描画されるため、この値だけを受け取る
     @State private var videoBreakdown: VideoScoreBreakdown?
+    /// オリジナル画像で測った候補値。計算が終わるまではnil
+    @State private var probe: OriginalFrameProbe?
 
-    private static let maxContentHeight: CGFloat = 170
+    private static let maxContentHeight: CGFloat = 200
 
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     section(title: "フレーム", lines: frameLines)
+                    section(title: "オリジナル解像度での候補値（採点には未使用）", lines: probeLines)
                     section(title: "動画全体（現在の値）", lines: videoLines)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -34,6 +39,54 @@ struct ScoringDebugPanel: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
         .onReceive(scoringViewModel.$videoScoreBreakdown) { videoBreakdown = $0 }
+        .task(id: originalImage) {
+            probe = await Self.makeProbe(from: originalImage)
+        }
+    }
+
+    /// オリジナル画像で顔を検出し、候補値を求める。重い処理なのでメインスレッドの外で行う
+    private static func makeProbe(from image: UIImage?) async -> OriginalFrameProbe? {
+        guard let image, let cgImage = image.cgImage else { return nil }
+        return await Task.detached(priority: .utility) {
+            // 顔検出に失敗した場合は顔なしとして、画像全体の値だけを出す
+            let faces = (try? PersonBlurScorer.shared?.detector.detectFaces(in: image)) ?? []
+            return FrameProbe.probe(cgImage: cgImage, faces: faces, laplacian: SwiftLaplacianVariance())
+        }.value
+    }
+
+    private var probeLines: [String] {
+        guard let probe else {
+            return ["計算中、またはオリジナル画像を読み込めなかった"]
+        }
+        let imageLine = String(
+            format: "画像 %.0f×%.0f  色の飽和 %.1f%%  全体の鮮明さ %.1f",
+            probe.pixelSize.width,
+            probe.pixelSize.height,
+            probe.saturatedRatio * 100,
+            probe.wholeSharpness
+        )
+        guard let face = probe.face else {
+            return [imageLine, "顔: 検出なし"]
+        }
+        // 採点に使う画像は動画のフレームを正方形に縮めたものなので、その上での顔の大きさも出す
+        let scoringSide = scoringViewModel.scoringQuality.imageSize
+        return [
+            imageLine,
+            String(
+                format: "顔 %.0f×%.0fpx（採点画像上では約%.0f×%.0fpx）",
+                face.pixelSize.width,
+                face.pixelSize.height,
+                face.boundingBox.width * scoringSide,
+                face.boundingBox.height * scoringSide
+            ),
+            String(
+                format: "顔の鮮明さ %.1f  コントラスト %.1f  鮮明さ÷コントラスト %.4f",
+                face.sharpness,
+                face.contrast,
+                face.normalizedSharpness
+            ),
+            "※ 表示画像は採点したフレームから最大0.1秒ずれることがある"
+        ]
     }
 
     private func section(title: String, lines: [String]) -> some View {

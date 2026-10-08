@@ -1,0 +1,145 @@
+//
+//  FrameProbe.swift
+//  VideoPicker
+//
+
+import CoreGraphics
+import Foundation
+
+/// 開発用: オリジナル解像度のフレーム画像で測った、採点方法の候補値。
+/// 採点には使っておらず、どの測り方が見た目の良し悪しと合うかを確かめるために詳細表示へ出す
+struct OriginalFrameProbe: Equatable, Sendable {
+    /// 最も大きく写っている顔の測定値
+    struct Face: Equatable, Sendable {
+        /// 顔の範囲（正規化座標）
+        let boundingBox: CGRect
+        /// オリジナル画像上での顔の大きさ（ピクセル）
+        let pixelSize: CGSize
+        /// 顔領域のラプラシアン分散。値が大きいほど鮮明
+        let sharpness: Float
+        /// 顔領域の輝度の分散。照明のコントラストが強いほど大きい
+        let contrast: Float
+
+        /// 鮮明さをコントラストで割った値。照明の強弱による見かけの鮮明さを打ち消す
+        var normalizedSharpness: Float {
+            contrast > 0 ? sharpness / contrast : 0
+        }
+    }
+
+    /// オリジナル画像の大きさ（ピクセル）
+    let pixelSize: CGSize
+    /// RGBのいずれかが飽和している画素の割合。色付きの照明による白飛びも数える
+    let saturatedRatio: Double
+    /// 画像全体のラプラシアン分散
+    let wholeSharpness: Float
+    /// 顔がなければnil
+    let face: Face?
+}
+
+/// 開発用の候補値の計算
+enum FrameProbe {
+    /// この値以上のチャンネルを飽和とみなす
+    static let saturatedChannelValue: UInt8 = 250
+    /// 解析する画像の長辺の上限（ピクセル）。これより大きい画像は縮小し、小さい画像は拡大しない
+    static let maxAnalysisSide = 512
+
+    private static let bytesPerRGBAPixel = 4
+
+    /// RGBA画素列のうち、RGBのいずれかが飽和している画素の割合
+    static func saturatedRatio(rgba: [UInt8]) -> Double {
+        let pixelCount = rgba.count / bytesPerRGBAPixel
+        guard pixelCount > 0 else { return 0 }
+        let saturatedCount = (0..<pixelCount).filter { index in
+            let offset = index * bytesPerRGBAPixel
+            return max(rgba[offset], rgba[offset + 1], rgba[offset + 2]) >= saturatedChannelValue
+        }.count
+        return Double(saturatedCount) / Double(pixelCount)
+    }
+
+    /// グレースケール画素列の分散
+    static func variance(gray: [UInt8]) -> Float {
+        guard !gray.isEmpty else { return 0 }
+        let count = Double(gray.count)
+        let sum = gray.reduce(0.0) { $0 + Double($1) }
+        let sumSquares = gray.reduce(0.0) { $0 + Double($1) * Double($1) }
+        let mean = sum / count
+        return Float(max(0, sumSquares / count - mean * mean))
+    }
+
+    /// 画像と検出済みの顔から候補値を求める。画像を描画できない場合はnilを返す
+    static func probe(
+        cgImage: CGImage,
+        faces: [DetectedFace],
+        laplacian: LaplacianVarianceComputing
+    ) -> OriginalFrameProbe? {
+        guard let color = bitmap(of: cgImage, isGray: false),
+              let gray = bitmap(of: cgImage, isGray: true) else {
+            return nil
+        }
+        let largestFace = faces.max { lhs, rhs in
+            lhs.boundingBox.width * lhs.boundingBox.height < rhs.boundingBox.width * rhs.boundingBox.height
+        }
+        return OriginalFrameProbe(
+            pixelSize: CGSize(width: cgImage.width, height: cgImage.height),
+            saturatedRatio: saturatedRatio(rgba: color.pixels),
+            wholeSharpness: laplacian.variance(gray: gray.pixels, width: gray.width, height: gray.height),
+            face: largestFace.flatMap { faceProbe(of: $0, in: cgImage, laplacian: laplacian) }
+        )
+    }
+
+    private static func faceProbe(
+        of face: DetectedFace,
+        in cgImage: CGImage,
+        laplacian: LaplacianVarianceComputing
+    ) -> OriginalFrameProbe.Face? {
+        let imageWidth = CGFloat(cgImage.width)
+        let imageHeight = CGFloat(cgImage.height)
+        let pixelRect = CGRect(
+            x: (face.boundingBox.minX * imageWidth).rounded(),
+            y: (face.boundingBox.minY * imageHeight).rounded(),
+            width: (face.boundingBox.width * imageWidth).rounded(),
+            height: (face.boundingBox.height * imageHeight).rounded()
+        ).intersection(CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight))
+
+        guard !pixelRect.isNull, pixelRect.width >= 1, pixelRect.height >= 1,
+              let cropped = cgImage.cropping(to: pixelRect),
+              let gray = bitmap(of: cropped, isGray: true) else {
+            return nil
+        }
+        return OriginalFrameProbe.Face(
+            boundingBox: face.boundingBox,
+            pixelSize: pixelRect.size,
+            sharpness: laplacian.variance(gray: gray.pixels, width: gray.width, height: gray.height),
+            contrast: variance(gray: gray.pixels)
+        )
+    }
+
+    /// 画像を、長辺がmaxAnalysisSide以下になるように描画した画素列にする
+    private static func bitmap(of image: CGImage, isGray: Bool) -> (pixels: [UInt8], width: Int, height: Int)? {
+        let longSide = max(image.width, image.height)
+        guard longSide > 0 else { return nil }
+        let scale = min(1, Double(maxAnalysisSide) / Double(longSide))
+        let width = max(1, Int((Double(image.width) * scale).rounded()))
+        let height = max(1, Int((Double(image.height) * scale).rounded()))
+        let bytesPerPixel = isGray ? 1 : bytesPerRGBAPixel
+
+        var pixels = [UInt8](repeating: 0, count: width * height * bytesPerPixel)
+        let didDraw = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * bytesPerPixel,
+                space: isGray ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: (isGray ? CGImageAlphaInfo.none : CGImageAlphaInfo.premultipliedLast).rawValue
+            ) else {
+                return false
+            }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        return didDraw ? (pixels, width, height) : nil
+    }
+}

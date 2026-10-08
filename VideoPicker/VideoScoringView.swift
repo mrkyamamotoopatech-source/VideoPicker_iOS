@@ -213,6 +213,7 @@ struct FrameDetailView: View {
                         if DeveloperBuild.isEnabled {
                             ScoringDebugPanel(
                                 frame: frames[index],
+                                originalImage: originalImages[index],
                                 scoringViewModel: scoringViewModel,
                                 isExpanded: $showsScoringDetails
                             )
