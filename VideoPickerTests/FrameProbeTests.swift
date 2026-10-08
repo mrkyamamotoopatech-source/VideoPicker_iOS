@@ -49,7 +49,7 @@ struct FrameProbeTests {
 
     @Test func reportsFaceSizeInOriginalPixels() throws {
         let cgImage = try #require(try TestImages.portrait().cgImage)
-        let faces = [DetectedFace(boundingBox: faceBox, confidence: 0.9)]
+        let faces = [ProbeFaceInput(boundingBox: faceBox, captureQuality: 0.7)]
 
         let probe = try #require(FrameProbe.probe(cgImage: cgImage, faces: faces, laplacian: laplacian))
         let face = try #require(probe.face)
@@ -63,7 +63,7 @@ struct FrameProbeTests {
         let sharpImage = try TestImages.portrait()
         let sharp = try #require(sharpImage.cgImage)
         let blurred = try #require(try TestImages.blurred(sharpImage, radius: 4).cgImage)
-        let faces = [DetectedFace(boundingBox: faceBox, confidence: 0.9)]
+        let faces = [ProbeFaceInput(boundingBox: faceBox, captureQuality: 0.7)]
 
         let sharpFace = try #require(FrameProbe.probe(cgImage: sharp, faces: faces, laplacian: laplacian)?.face)
         let blurredFace = try #require(FrameProbe.probe(cgImage: blurred, faces: faces, laplacian: laplacian)?.face)
@@ -85,12 +85,35 @@ struct FrameProbeTests {
 
     @Test func usesLargestFaceWhenMultipleFacesExist() throws {
         let cgImage = try #require(try TestImages.portrait().cgImage)
-        let small = DetectedFace(boundingBox: CGRect(x: 0, y: 0, width: 0.1, height: 0.1), confidence: 0.9)
-        let large = DetectedFace(boundingBox: faceBox, confidence: 0.6)
+        let small = ProbeFaceInput(boundingBox: CGRect(x: 0, y: 0, width: 0.1, height: 0.1), captureQuality: 0.9)
+        let large = ProbeFaceInput(boundingBox: faceBox, captureQuality: 0.3)
 
         let probe = try #require(FrameProbe.probe(cgImage: cgImage, faces: [small, large], laplacian: laplacian))
 
         #expect(probe.face?.boundingBox == faceBox)
+        #expect(probe.face?.captureQuality == 0.3)
+    }
+
+    @Test func keepsMissingCaptureQualityAsNil() throws {
+        let cgImage = try #require(try TestImages.portrait().cgImage)
+        let faces = [ProbeFaceInput(boundingBox: faceBox, captureQuality: nil)]
+
+        let probe = try #require(FrameProbe.probe(cgImage: cgImage, faces: faces, laplacian: laplacian))
+
+        #expect(probe.face != nil)
+        #expect(probe.face?.captureQuality == nil)
+    }
+
+    @Test func convertsVisionRectToTopLeftOrigin() {
+        // Visionの矩形は左下が原点。画面下寄り（y=0.1）の矩形は、左上原点では下寄り（y=0.6）になる
+        let visionRect = CGRect(x: 0.2, y: 0.1, width: 0.4, height: 0.3)
+
+        let converted = VisionFaceProbe.topLeftRect(fromVision: visionRect)
+
+        #expect(abs(converted.minX - 0.2) < 1e-9)
+        #expect(abs(converted.minY - 0.6) < 1e-9)
+        #expect(abs(converted.width - 0.4) < 1e-9)
+        #expect(abs(converted.height - 0.3) < 1e-9)
     }
 
     @Test func normalizedSharpnessIsZeroWhenFaceHasNoContrast() {
@@ -98,7 +121,8 @@ struct FrameProbeTests {
             boundingBox: .zero,
             pixelSize: .zero,
             sharpness: 0,
-            contrast: 0
+            contrast: 0,
+            captureQuality: nil
         )
 
         #expect(face.normalizedSharpness == 0)
