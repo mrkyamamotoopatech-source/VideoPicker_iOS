@@ -5,6 +5,25 @@
 
 import SwiftUI
 
+/// 候補値の計算を1件ずつ順に行う。4K画像へのVisionが同時に重なって採点を遅らせないようにする
+private actor FrameProbeRunner {
+    static let shared = FrameProbeRunner()
+
+    /// オリジナル画像で顔を検出し、候補値を求める。順番待ちの間にページがめくられていたらnilを返す
+    func run(_ cgImage: CGImage) -> (probe: OriginalFrameProbe?, faceDetectionError: String?)? {
+        guard !Task.isCancelled else { return nil }
+        let laplacian = SwiftLaplacianVariance()
+        do {
+            let faces = try VisionFaceProbe.detectFaces(in: cgImage)
+            return (FrameProbe.probe(cgImage: cgImage, faces: faces, laplacian: laplacian), nil)
+        } catch {
+            // 顔検出に失敗しても画像全体の値は出し、失敗したことを表示する
+            let probe = FrameProbe.probe(cgImage: cgImage, faces: [], laplacian: laplacian)
+            return (probe, String(describing: error))
+        }
+    }
+}
+
 /// 開発用: フレーム詳細画面に、点数の内訳（フレーム単体と動画全体）を表示する。
 /// 表示するかどうかは呼び出し側がDeveloperBuild.isEnabledで決める
 struct ScoringDebugPanel: View {
@@ -22,6 +41,8 @@ struct ScoringDebugPanel: View {
     @State private var faceDetectionError: String?
     /// コピー直後に、ボタンの表示を一時的に切り替える
     @State private var didCopy = false
+    /// ボタンの表示を元に戻す処理。続けて押されたときに前の分を取り消す
+    @State private var copyResetTask: Task<Void, Never>?
 
     private static let maxContentHeight: CGFloat = 200
     private static let copiedFeedbackDuration: Duration = .seconds(1.5)
@@ -49,29 +70,16 @@ struct ScoringDebugPanel: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
         .onReceive(scoringViewModel.$videoScoreBreakdown) { videoBreakdown = $0 }
-        .task(id: originalImage) {
-            let result = await Self.makeProbe(from: originalImage)
+        // オリジナル画像が届いたら1回だけ計算する（ページを再表示しても計算し直さない）
+        .task(id: originalImage != nil) {
+            guard probe == nil, let cgImage = originalImage?.cgImage,
+                  let result = await FrameProbeRunner.shared.run(cgImage),
+                  !Task.isCancelled else {
+                return
+            }
             probe = result.probe
             faceDetectionError = result.faceDetectionError
         }
-    }
-
-    /// オリジナル画像で顔を検出し、候補値を求める。重い処理なのでメインスレッドの外で行う
-    private static func makeProbe(
-        from image: UIImage?
-    ) async -> (probe: OriginalFrameProbe?, faceDetectionError: String?) {
-        guard let cgImage = image?.cgImage else { return (nil, nil) }
-        return await Task.detached(priority: .utility) {
-            let laplacian = SwiftLaplacianVariance()
-            do {
-                let faces = try VisionFaceProbe.detectFaces(in: cgImage)
-                return (FrameProbe.probe(cgImage: cgImage, faces: faces, laplacian: laplacian), nil)
-            } catch {
-                // 顔検出に失敗しても画像全体の値は出し、失敗したことを表示する
-                let probe = FrameProbe.probe(cgImage: cgImage, faces: [], laplacian: laplacian)
-                return (probe, String(describing: error))
-            }
-        }.value
     }
 
     private var probeLines: [String] {
@@ -92,7 +100,8 @@ struct ScoringDebugPanel: View {
             return [imageLine, "顔: 検出なし（Vision）"]
         }
         let qualityText = face.captureQuality.map { String(format: "%.3f", $0) } ?? "取得不可"
-        // 採点に使う画像は動画のフレームを正方形に縮めたものなので、その上での顔の大きさも出す
+        // 採点に使う画像は動画のフレームを正方形に縮めたものなので、その上での顔の大きさも出す。
+        // 採点品質の設定は詳細画面を開いている間は変わらない前提
         let scoringSide = scoringViewModel.scoringQuality.imageSize
         return [
             imageLine,
@@ -126,8 +135,10 @@ struct ScoringDebugPanel: View {
         return Button {
             UIPasteboard.general.string = copyText
             didCopy = true
-            Task {
+            copyResetTask?.cancel()
+            copyResetTask = Task {
                 try? await Task.sleep(for: Self.copiedFeedbackDuration)
+                guard !Task.isCancelled else { return }
                 didCopy = false
             }
         } label: {

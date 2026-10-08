@@ -164,7 +164,9 @@ enum FrameProbe {
     }
 
     /// 画像を描画した画素列にする。fixedSideを指定するとその大きさの正方形に揃え、
-    /// 指定しなければ長辺がmaxAnalysisSide以下になるように（拡大はせずに）描画する
+    /// 指定しなければ長辺がmaxAnalysisSide以下になるように（拡大はせずに）描画する。
+    /// fixedSideでは縦横比を保たず、小さい画像は拡大する。また画像全体は縮小され顔領域は原寸に近いため、
+    /// 全体の鮮明さと顔の鮮明さは尺度が違い、値どうしを直接は比べられない
     private static func bitmap(
         of image: CGImage,
         isGray: Bool,

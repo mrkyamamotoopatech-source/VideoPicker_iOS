@@ -10,7 +10,9 @@ enum DeveloperBuild {
     /// Debugビルド、またはXcodeから直接インストールしたビルドでtrue。
     /// Xcodeから入れたビルドには開発用のプロビジョニングプロファイルが同梱され、
     /// App StoreとTestFlightの配布版には同梱されないことで見分ける。
-    /// Releaseビルドでも実際の速度で採点しながら内訳を確認できるようにするためのもの
+    /// Releaseビルドでも実際の速度で採点しながら内訳を確認できるようにするためのもの。
+    /// Ad HocやEnterpriseの配布版にもプロファイルが同梱されるのでtrueになる。
+    /// シミュレーターのReleaseビルドには同梱されないのでfalseになる
     static let isEnabled: Bool = {
 #if DEBUG
         return true
