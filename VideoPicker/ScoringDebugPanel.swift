@@ -9,9 +9,11 @@ import SwiftUI
 /// Debugビルド専用: フレーム詳細画面に、点数の内訳（フレーム単体と動画全体）を表示する
 struct ScoringDebugPanel: View {
     let frame: ScoredFrame
-    /// 動画全体の点数は採点の途中で届くので、届いた時点で表示を更新する
-    @ObservedObject var scoringViewModel: VideoScoringViewModel
+    let scoringViewModel: VideoScoringViewModel
     @Binding var isExpanded: Bool
+    /// 動画全体の点数は採点の途中で届くので、届いた時点で表示を更新する。
+    /// ビューモデル全体を監視すると採点中の進捗更新のたびに全ページが再描画されるため、この値だけを受け取る
+    @State private var videoBreakdown: VideoScoreBreakdown?
 
     private static let maxContentHeight: CGFloat = 170
 
@@ -31,6 +33,7 @@ struct ScoringDebugPanel: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
+        .onReceive(scoringViewModel.$videoScoreBreakdown) { videoBreakdown = $0 }
     }
 
     private func section(title: String, lines: [String]) -> some View {
@@ -81,7 +84,7 @@ struct ScoringDebugPanel: View {
     }
 
     private var videoLines: [String] {
-        guard let breakdown = scoringViewModel.videoScoreBreakdown else {
+        guard let breakdown = videoBreakdown else {
             return ["未着（C++コアで採点中、または採点不可）"]
         }
         let scoreText = breakdown.weightedScore.map(String.init) ?? "計算不可"
