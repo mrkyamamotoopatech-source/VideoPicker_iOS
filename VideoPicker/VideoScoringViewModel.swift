@@ -882,11 +882,13 @@ final class VideoScoringViewModel: ObservableObject {
         let totalCenterPixels = (radius * 2) * (radius * 2)
         let hasPersonContent = validPixels > totalCenterPixels / 2
         
+#if DEBUG
         // デバッグ用: 10%の確率でログ出力（大量ログを避けるため）
         if Int.random(in: 1...10) == 1 {
             let validRatio = Double(validPixels) / Double(totalCenterPixels) * 100
             debugLog("👁️ [軽量人物検出] 有効ピクセル: \(validPixels)/\(totalCenterPixels) (\(String(format: "%.1f", validRatio))%) → \(hasPersonContent ? "人物あり" : "人物なし")")
         }
+#endif
         
         return hasPersonContent
     }

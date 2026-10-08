@@ -37,7 +37,8 @@ struct ScoringDebugPanel: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.caption2.weight(.bold))
-            ForEach(lines, id: \.self) { line in
+            // 同じ内容の行があっても区別できるよう、行の位置で識別する
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 Text(line)
                     .font(.caption2.monospaced())
             }
