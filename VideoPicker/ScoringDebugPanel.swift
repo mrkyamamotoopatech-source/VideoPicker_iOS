@@ -18,6 +18,8 @@ struct ScoringDebugPanel: View {
     @State private var videoBreakdown: VideoScoreBreakdown?
     /// オリジナル画像で測った候補値。計算が終わるまではnil
     @State private var probe: OriginalFrameProbe?
+    /// 候補値を求める際の顔検出が失敗した場合の内容。「顔なし」と区別して表示する
+    @State private var faceDetectionError: String?
 
     private static let maxContentHeight: CGFloat = 200
 
@@ -41,17 +43,27 @@ struct ScoringDebugPanel: View {
         .padding(.bottom, 8)
         .onReceive(scoringViewModel.$videoScoreBreakdown) { videoBreakdown = $0 }
         .task(id: originalImage) {
-            probe = await Self.makeProbe(from: originalImage)
+            let result = await Self.makeProbe(from: originalImage)
+            probe = result.probe
+            faceDetectionError = result.faceDetectionError
         }
     }
 
     /// オリジナル画像で顔を検出し、候補値を求める。重い処理なのでメインスレッドの外で行う
-    private static func makeProbe(from image: UIImage?) async -> OriginalFrameProbe? {
-        guard let image, let cgImage = image.cgImage else { return nil }
+    private static func makeProbe(
+        from image: UIImage?
+    ) async -> (probe: OriginalFrameProbe?, faceDetectionError: String?) {
+        guard let cgImage = image?.cgImage else { return (nil, nil) }
         return await Task.detached(priority: .utility) {
-            // 顔検出に失敗した場合は顔なしとして、画像全体の値だけを出す
-            let faces = (try? PersonBlurScorer.shared?.detector.detectFaces(in: image)) ?? []
-            return FrameProbe.probe(cgImage: cgImage, faces: faces, laplacian: SwiftLaplacianVariance())
+            let laplacian = SwiftLaplacianVariance()
+            do {
+                let faces = try VisionFaceProbe.detectFaces(in: cgImage)
+                return (FrameProbe.probe(cgImage: cgImage, faces: faces, laplacian: laplacian), nil)
+            } catch {
+                // 顔検出に失敗しても画像全体の値は出し、失敗したことを表示する
+                let probe = FrameProbe.probe(cgImage: cgImage, faces: [], laplacian: laplacian)
+                return (probe, String(describing: error))
+            }
         }.value
     }
 
@@ -66,9 +78,13 @@ struct ScoringDebugPanel: View {
             probe.saturatedRatio * 100,
             probe.wholeSharpness
         )
-        guard let face = probe.face else {
-            return [imageLine, "顔: 検出なし"]
+        if let faceDetectionError {
+            return [imageLine, "顔: 検出に失敗（\(faceDetectionError)）"]
         }
+        guard let face = probe.face else {
+            return [imageLine, "顔: 検出なし（Vision）"]
+        }
+        let qualityText = face.captureQuality.map { String(format: "%.3f", $0) } ?? "取得不可"
         // 採点に使う画像は動画のフレームを正方形に縮めたものなので、その上での顔の大きさも出す
         let scoringSide = scoringViewModel.scoringQuality.imageSize
         return [
@@ -86,6 +102,7 @@ struct ScoringDebugPanel: View {
                 face.contrast,
                 face.normalizedSharpness
             ),
+            "顔の撮影品質（Vision）\(qualityText)",
             "※ 表示画像は採点したフレームから最大0.1秒ずれることがある"
         ]
     }

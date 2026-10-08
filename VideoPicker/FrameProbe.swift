@@ -5,6 +5,7 @@
 
 import CoreGraphics
 import Foundation
+import Vision
 
 /// 開発用: オリジナル解像度のフレーム画像で測った、採点方法の候補値。
 /// 採点には使っておらず、どの測り方が見た目の良し悪しと合うかを確かめるために詳細表示へ出す
@@ -19,6 +20,8 @@ struct OriginalFrameProbe: Equatable, Sendable {
         let sharpness: Float
         /// 顔領域の輝度の分散。照明のコントラストが強いほど大きい
         let contrast: Float
+        /// Visionによる顔の撮影品質（0〜1）。同じ人物を写した画像どうしの比較用。取得できなければnil
+        let captureQuality: Float?
 
         /// 鮮明さをコントラストで割った値。照明の強弱による見かけの鮮明さを打ち消す
         var normalizedSharpness: Float {
@@ -34,6 +37,35 @@ struct OriginalFrameProbe: Equatable, Sendable {
     let wholeSharpness: Float
     /// 顔がなければnil
     let face: Face?
+}
+
+/// 候補値の計算に渡す、検出済みの顔
+struct ProbeFaceInput: Equatable, Sendable {
+    /// 顔の範囲（左上を原点とする正規化座標）
+    let boundingBox: CGRect
+    /// Visionによる顔の撮影品質（0〜1）。取得できなければnil
+    let captureQuality: Float?
+}
+
+/// 開発用: Visionでの顔検出と撮影品質の取得。
+/// 採点で使っている顔検出モデルは近距離の大きな顔向けで、オリジナル解像度の画像では遠くの顔を見つけられないため
+enum VisionFaceProbe {
+    /// Visionの矩形（左下が原点）を、左上を原点とする正規化座標に変換する
+    static func topLeftRect(fromVision rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX, y: 1 - rect.maxY, width: rect.width, height: rect.height)
+    }
+
+    /// 画像から顔を検出し、範囲と撮影品質を返す。画像は正立している前提
+    static func detectFaces(in cgImage: CGImage) throws -> [ProbeFaceInput] {
+        let request = VNDetectFaceCaptureQualityRequest()
+        try VNImageRequestHandler(cgImage: cgImage, orientation: .up).perform([request])
+        return (request.results ?? []).map { observation in
+            ProbeFaceInput(
+                boundingBox: topLeftRect(fromVision: observation.boundingBox),
+                captureQuality: observation.faceCaptureQuality
+            )
+        }
+    }
 }
 
 /// 開発用の候補値の計算
@@ -69,7 +101,7 @@ enum FrameProbe {
     /// 画像と検出済みの顔から候補値を求める。画像を描画できない場合はnilを返す
     static func probe(
         cgImage: CGImage,
-        faces: [DetectedFace],
+        faces: [ProbeFaceInput],
         laplacian: LaplacianVarianceComputing
     ) -> OriginalFrameProbe? {
         guard let color = bitmap(of: cgImage, isGray: false),
@@ -88,7 +120,7 @@ enum FrameProbe {
     }
 
     private static func faceProbe(
-        of face: DetectedFace,
+        of face: ProbeFaceInput,
         in cgImage: CGImage,
         laplacian: LaplacianVarianceComputing
     ) -> OriginalFrameProbe.Face? {
@@ -110,7 +142,8 @@ enum FrameProbe {
             boundingBox: face.boundingBox,
             pixelSize: pixelRect.size,
             sharpness: laplacian.variance(gray: gray.pixels, width: gray.width, height: gray.height),
-            contrast: variance(gray: gray.pixels)
+            contrast: variance(gray: gray.pixels),
+            captureQuality: face.captureQuality
         )
     }
 
