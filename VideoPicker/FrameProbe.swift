@@ -16,17 +16,18 @@ struct OriginalFrameProbe: Equatable, Sendable {
         let boundingBox: CGRect
         /// オリジナル画像上での顔の大きさ（ピクセル）
         let pixelSize: CGSize
-        /// 顔領域のラプラシアン分散。値が大きいほど鮮明
+        /// 顔領域のラプラシアン分散。値が大きいほど鮮明。顔が小さく写っているほど高く出やすい
         let sharpness: Float
-        /// 顔領域の輝度の分散。照明のコントラストが強いほど大きい
-        let contrast: Float
+        /// 顔領域を一定の大きさに揃えてから測ったラプラシアン分散。顔の大きさによる差を抑えたもの
+        let sizeNormalizedSharpness: Float
+        /// 顔領域のうち、輝度が白に近い画素の割合。照明が当たって顔が白く飛んでいるほど大きい
+        let overexposedRatio: Double
+        /// 顔領域のうち、RGBのいずれかが飽和している画素の割合。色付きの照明でも大きくなる
+        let saturatedRatio: Double
+        /// 顔領域の平均輝度（0〜255）
+        let meanLuminance: Float
         /// Visionによる顔の撮影品質（0〜1）。同じ人物を写した画像どうしの比較用。取得できなければnil
         let captureQuality: Float?
-
-        /// 鮮明さをコントラストで割った値。照明の強弱による見かけの鮮明さを打ち消す
-        var normalizedSharpness: Float {
-            contrast > 0 ? sharpness / contrast : 0
-        }
     }
 
     /// オリジナル画像の大きさ（ピクセル）
@@ -72,8 +73,12 @@ enum VisionFaceProbe {
 enum FrameProbe {
     /// この値以上のチャンネルを飽和とみなす
     static let saturatedChannelValue: UInt8 = 250
+    /// この値以上の輝度を白飛びとみなす
+    static let overexposedGrayValue: UInt8 = 240
     /// 解析する画像の長辺の上限（ピクセル）。これより大きい画像は縮小し、小さい画像は拡大しない
     static let maxAnalysisSide = 512
+    /// 顔の大きさを揃えて鮮明さを測るときの一辺（ピクセル）
+    static let normalizedFaceSide = 128
 
     private static let bytesPerRGBAPixel = 4
 
@@ -88,14 +93,16 @@ enum FrameProbe {
         return Double(saturatedCount) / Double(pixelCount)
     }
 
-    /// グレースケール画素列の分散
-    static func variance(gray: [UInt8]) -> Float {
+    /// グレースケール画素列のうち、白に近い画素の割合
+    static func overexposedRatio(gray: [UInt8]) -> Double {
         guard !gray.isEmpty else { return 0 }
-        let count = Double(gray.count)
-        let sum = gray.reduce(0.0) { $0 + Double($1) }
-        let sumSquares = gray.reduce(0.0) { $0 + Double($1) * Double($1) }
-        let mean = sum / count
-        return Float(max(0, sumSquares / count - mean * mean))
+        return Double(gray.filter { $0 >= overexposedGrayValue }.count) / Double(gray.count)
+    }
+
+    /// グレースケール画素列の平均
+    static func mean(gray: [UInt8]) -> Float {
+        guard !gray.isEmpty else { return 0 }
+        return Float(gray.reduce(0.0) { $0 + Double($1) } / Double(gray.count))
     }
 
     /// 画像と検出済みの顔から候補値を求める。画像を描画できない場合はnilを返す
@@ -135,25 +142,39 @@ enum FrameProbe {
 
         guard !pixelRect.isNull, pixelRect.width >= 1, pixelRect.height >= 1,
               let cropped = cgImage.cropping(to: pixelRect),
-              let gray = bitmap(of: cropped, isGray: true) else {
+              let gray = bitmap(of: cropped, isGray: true),
+              let color = bitmap(of: cropped, isGray: false),
+              let normalized = bitmap(of: cropped, isGray: true, fixedSide: normalizedFaceSide) else {
             return nil
         }
         return OriginalFrameProbe.Face(
             boundingBox: face.boundingBox,
             pixelSize: pixelRect.size,
             sharpness: laplacian.variance(gray: gray.pixels, width: gray.width, height: gray.height),
-            contrast: variance(gray: gray.pixels),
+            sizeNormalizedSharpness: laplacian.variance(
+                gray: normalized.pixels,
+                width: normalized.width,
+                height: normalized.height
+            ),
+            overexposedRatio: overexposedRatio(gray: gray.pixels),
+            saturatedRatio: saturatedRatio(rgba: color.pixels),
+            meanLuminance: mean(gray: gray.pixels),
             captureQuality: face.captureQuality
         )
     }
 
-    /// 画像を、長辺がmaxAnalysisSide以下になるように描画した画素列にする
-    private static func bitmap(of image: CGImage, isGray: Bool) -> (pixels: [UInt8], width: Int, height: Int)? {
+    /// 画像を描画した画素列にする。fixedSideを指定するとその大きさの正方形に揃え、
+    /// 指定しなければ長辺がmaxAnalysisSide以下になるように（拡大はせずに）描画する
+    private static func bitmap(
+        of image: CGImage,
+        isGray: Bool,
+        fixedSide: Int? = nil
+    ) -> (pixels: [UInt8], width: Int, height: Int)? {
         let longSide = max(image.width, image.height)
         guard longSide > 0 else { return nil }
         let scale = min(1, Double(maxAnalysisSide) / Double(longSide))
-        let width = max(1, Int((Double(image.width) * scale).rounded()))
-        let height = max(1, Int((Double(image.height) * scale).rounded()))
+        let width = fixedSide ?? max(1, Int((Double(image.width) * scale).rounded()))
+        let height = fixedSide ?? max(1, Int((Double(image.height) * scale).rounded()))
         let bytesPerPixel = isGray ? 1 : bytesPerRGBAPixel
 
         var pixels = [UInt8](repeating: 0, count: width * height * bytesPerPixel)

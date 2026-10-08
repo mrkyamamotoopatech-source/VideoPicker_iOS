@@ -29,15 +29,6 @@ struct FrameProbeTests {
         #expect(FrameProbe.saturatedRatio(rgba: []) == 0)
     }
 
-    @Test func varianceIsZeroForUniformPixels() {
-        #expect(FrameProbe.variance(gray: [UInt8](repeating: 77, count: 16)) == 0)
-    }
-
-    @Test func varianceMeasuresSpreadOfPixelValues() {
-        // 0と255が半分ずつ: 平均127.5、分散127.5²
-        #expect(FrameProbe.variance(gray: [0, 255, 0, 255]) == 16256.25)
-    }
-
     @Test func fullySaturatedBlueImageIsReportedAsSaturated() throws {
         let cgImage = try #require(TestImages.flat(color: .blue).cgImage)
 

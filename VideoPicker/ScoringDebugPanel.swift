@@ -104,10 +104,15 @@ struct ScoringDebugPanel: View {
                 face.boundingBox.height * scoringSide
             ),
             String(
-                format: "顔の鮮明さ %.1f  コントラスト %.1f  鮮明さ÷コントラスト %.4f",
+                format: "顔の鮮明さ %.1f  大きさを揃えた鮮明さ %.1f",
                 face.sharpness,
-                face.contrast,
-                face.normalizedSharpness
+                face.sizeNormalizedSharpness
+            ),
+            String(
+                format: "顔の白飛び %.1f%%  顔の色の飽和 %.1f%%  顔の明るさ %.0f",
+                face.overexposedRatio * 100,
+                face.saturatedRatio * 100,
+                face.meanLuminance
             ),
             "顔の撮影品質（Vision）\(qualityText)",
             "※ 表示画像は採点したフレームから最大0.1秒ずれることがある"
