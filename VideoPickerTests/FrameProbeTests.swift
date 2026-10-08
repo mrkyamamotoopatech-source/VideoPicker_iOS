@@ -69,7 +69,7 @@ struct FrameProbeTests {
         let blurredFace = try #require(FrameProbe.probe(cgImage: blurred, faces: faces, laplacian: laplacian)?.face)
 
         #expect(blurredFace.sharpness < sharpFace.sharpness)
-        #expect(blurredFace.normalizedSharpness < sharpFace.normalizedSharpness)
+        #expect(blurredFace.sizeNormalizedSharpness < sharpFace.sizeNormalizedSharpness)
     }
 
     @Test func blurredFrameHasLowerWholeSharpness() throws {
@@ -116,15 +116,60 @@ struct FrameProbeTests {
         #expect(abs(converted.height - 0.3) < 1e-9)
     }
 
-    @Test func normalizedSharpnessIsZeroWhenFaceHasNoContrast() {
-        let face = OriginalFrameProbe.Face(
-            boundingBox: .zero,
-            pixelSize: .zero,
-            sharpness: 0,
-            contrast: 0,
-            captureQuality: nil
-        )
+    @Test func overexposedRatioCountsNearWhitePixels() {
+        #expect(FrameProbe.overexposedRatio(gray: [240, 239, 255, 0]) == 0.5)
+        #expect(FrameProbe.overexposedRatio(gray: []) == 0)
+    }
 
-        #expect(face.normalizedSharpness == 0)
+    @Test func meanIsAverageOfPixelValues() {
+        #expect(FrameProbe.mean(gray: [0, 255]) == 127.5)
+        #expect(FrameProbe.mean(gray: []) == 0)
+    }
+
+    @Test func faceWashedOutByLightIsReportedAsOverexposed() throws {
+        // 照明が当たって顔が真っ白になった状態
+        let white = try #require(TestImages.flat(color: .white).cgImage)
+        let gray = try #require(TestImages.flat(color: .gray).cgImage)
+        let faces = [ProbeFaceInput(boundingBox: faceBox, captureQuality: nil)]
+
+        let whiteFace = try #require(FrameProbe.probe(cgImage: white, faces: faces, laplacian: laplacian)?.face)
+        let grayFace = try #require(FrameProbe.probe(cgImage: gray, faces: faces, laplacian: laplacian)?.face)
+
+        #expect(whiteFace.overexposedRatio == 1)
+        #expect(whiteFace.saturatedRatio == 1)
+        #expect(whiteFace.meanLuminance > 250)
+        #expect(grayFace.overexposedRatio == 0)
+        #expect(grayFace.saturatedRatio == 0)
+    }
+
+    @Test func faceUnderColoredLightIsSaturatedButNotOverexposed() throws {
+        // 青い照明: 色は飽和しているが、白く飛んではいない
+        let blue = try #require(TestImages.flat(color: .blue).cgImage)
+        let faces = [ProbeFaceInput(boundingBox: faceBox, captureQuality: nil)]
+
+        let face = try #require(FrameProbe.probe(cgImage: blue, faces: faces, laplacian: laplacian)?.face)
+
+        #expect(face.saturatedRatio == 1)
+        #expect(face.overexposedRatio == 0)
+    }
+
+    @Test func sizeNormalizedSharpnessDependsLessOnFaceSizeThanNativeSharpness() throws {
+        // 同じ写真を半分の大きさにしても、大きさを揃えた鮮明さはあまり変わらない
+        let full = try TestImages.portrait()
+        let fullImage = try #require(full.cgImage)
+        let halfSize = CGSize(width: fullImage.width / 2, height: fullImage.height / 2)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let halfImage = try #require(UIGraphicsImageRenderer(size: halfSize, format: format).image { _ in
+            full.draw(in: CGRect(origin: .zero, size: halfSize))
+        }.cgImage)
+        let faces = [ProbeFaceInput(boundingBox: faceBox, captureQuality: nil)]
+
+        let fullFace = try #require(FrameProbe.probe(cgImage: fullImage, faces: faces, laplacian: laplacian)?.face)
+        let halfFace = try #require(FrameProbe.probe(cgImage: halfImage, faces: faces, laplacian: laplacian)?.face)
+
+        let nativeGap = abs(log(fullFace.sharpness / halfFace.sharpness))
+        let normalizedGap = abs(log(fullFace.sizeNormalizedSharpness / halfFace.sizeNormalizedSharpness))
+        #expect(normalizedGap < nativeGap)
     }
 }
