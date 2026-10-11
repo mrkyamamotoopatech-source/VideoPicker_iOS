@@ -19,6 +19,12 @@ private func debugLog(_ message: @autoclosure () -> String) {
 #endif
 }
 
+/// 実測用のログ。開発者の手元のビルドであれば、Releaseビルドでも出力する（実際の速度で測るため）
+private func developerLog(_ message: @autoclosure () -> String) {
+    guard DeveloperBuild.isEnabled else { return }
+    print(message())
+}
+
 struct ScoredFrame: Identifiable {
     let id = UUID()
     let image: UIImage
@@ -381,13 +387,18 @@ final class VideoScoringViewModel: ObservableObject {
             let skipRate = totalFramesRead > 0 ? Double(totalFramesSkipped) / Double(totalFramesRead) * 100 : 0
             let fastSkipRate = totalFramesProcessed > 0 ? Double(fastPersonSkipCount) / Double(totalFramesProcessed) * 100 : 0
             
-            debugLog("📊 [高速化統計]")
-            debugLog("  処理時間: \(String(format: "%.2f", processingTime))秒")
-            debugLog("  総読み込み: \(totalFramesRead)フレーム")
-            debugLog("  実際処理: \(totalFramesProcessed)フレーム")
-            debugLog("  間隔スキップ: \(totalFramesSkipped)フレーム (\(String(format: "%.1f", skipRate))%)")
-            debugLog("  人物なしスキップ: \(fastPersonSkipCount)フレーム (\(String(format: "%.1f", fastSkipRate))%)")
-            debugLog("  処理効率: \(String(format: "%.1f", Double(totalFramesProcessed) / processingTime))fps")
+            developerLog("📊 [高速化統計] 動画全体の採点: \(Self.usesVideoWideScore ? "有効" : "無効")")
+            developerLog("  処理時間: \(String(format: "%.2f", processingTime))秒")
+            if totalFramesRead > 0 {
+                // スキップの効き方に左右されないよう、読み込んだフレーム数で割る（動画どうしの比較用）
+                let secondsPerThousandFrames = processingTime / Double(totalFramesRead) * 1000
+                developerLog("  1000フレームあたり: \(String(format: "%.2f", secondsPerThousandFrames))秒（総読み込み基準）")
+            }
+            developerLog("  総読み込み: \(totalFramesRead)フレーム")
+            developerLog("  実際処理: \(totalFramesProcessed)フレーム")
+            developerLog("  間隔スキップ: \(totalFramesSkipped)フレーム (\(String(format: "%.1f", skipRate))%)")
+            developerLog("  人物なしスキップ: \(fastPersonSkipCount)フレーム (\(String(format: "%.1f", fastSkipRate))%)")
+            developerLog("  処理効率: \(String(format: "%.1f", Double(totalFramesProcessed) / processingTime))fps")
             if scoringMode == .person {
                 logPersonDetectionSummary(context: "フレーム採点")
             }
@@ -421,13 +432,25 @@ final class VideoScoringViewModel: ObservableObject {
                     let bestFrame = topFrames.max { $0.score < $1.score }!.withSegmentBest(true)
                     self.scoredFrames.append(bestFrame)
                 }
+
+                developerLog("  \(Self.scoreSummaryText(self.scoredFrames.map(\.score)))")
             }
-            
+
         } catch {
             NSLog("Frame scoring failed: %@", "\(error)")
         }
     }
     
+    /// 採点結果の点数の集計。設定を切り替えた前後で、件数と合計が一致すれば点数は変わっていないと判断できる
+    static func scoreSummaryText(_ scores: [Int]) -> String {
+        guard let minimum = scores.min(), let maximum = scores.max() else {
+            return "点数: 0件"
+        }
+        let total = scores.reduce(0, +)
+        let average = Double(total) / Double(scores.count)
+        return String(format: "点数: %d件 合計 %d 平均 %.1f 最小 %d 最大 %d", scores.count, total, average, minimum, maximum)
+    }
+
     // 早期スキップ戦略情報
     private struct SkipStrategyInfo {
         let lowScoreStreak: Int
