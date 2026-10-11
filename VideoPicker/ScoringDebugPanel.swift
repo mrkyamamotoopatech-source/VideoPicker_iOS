@@ -38,7 +38,7 @@ private actor FrameProbeRunner {
     }
 }
 
-/// 開発用: フレーム詳細画面に、点数の内訳（フレーム単体と動画全体）を表示する。
+/// 開発用: フレーム詳細画面に、点数の内訳と採点にかかった時間を表示する。
 /// 表示するかどうかは呼び出し側がDeveloperBuild.isEnabledで決める
 struct ScoringDebugPanel: View {
     let frame: ScoredFrame
@@ -46,10 +46,8 @@ struct ScoringDebugPanel: View {
     let originalImage: UIImage?
     let scoringViewModel: VideoScoringViewModel
     @Binding var isExpanded: Bool
-    /// 動画全体の点数は採点の途中で届くので、届いた時点で表示を更新する。
+    /// 直近の採点にかかった時間。採点が終わった時点で届く。
     /// ビューモデル全体を監視すると採点中の進捗更新のたびに全ページが再描画されるため、この値だけを受け取る
-    @State private var videoBreakdown: VideoScoreBreakdown?
-    /// 直近の採点にかかった時間。採点が終わった時点で届く
     @State private var scoringDuration: TimeInterval?
     /// オリジナル画像で測った候補値の計算結果。計算が終わるまではnil。
     /// 失敗も結果として保持し、「計算中」「顔なし」と区別して表示する（再表示のたびに失敗を繰り返さない）
@@ -63,7 +61,7 @@ struct ScoringDebugPanel: View {
     private static let copiedFeedbackDuration: Duration = .seconds(1.5)
     private static let frameSectionTitle = "フレーム"
     private static let probeSectionTitle = "オリジナル解像度での候補値（採点には未使用）"
-    private static let videoSectionTitle = "採点全体（現在の値）"
+    private static let runSectionTitle = "採点全体"
 
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
@@ -72,7 +70,7 @@ struct ScoringDebugPanel: View {
                     copyButton
                     section(title: Self.frameSectionTitle, lines: frameLines)
                     section(title: Self.probeSectionTitle, lines: probeLines)
-                    section(title: Self.videoSectionTitle, lines: videoLines)
+                    section(title: Self.runSectionTitle, lines: runLines)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -84,7 +82,6 @@ struct ScoringDebugPanel: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
-        .onReceive(scoringViewModel.$videoScoreBreakdown) { videoBreakdown = $0 }
         .onReceive(scoringViewModel.$scoringDuration) { scoringDuration = $0 }
         // オリジナル画像が届いたら1回だけ計算する（ページを再表示しても計算し直さない）
         .task(id: originalImage != nil) {
@@ -178,12 +175,12 @@ struct ScoringDebugPanel: View {
         .controlSize(.mini)
     }
 
-    /// コピーする文面。フレームどうしを比べるための欄を先に、動画全体で共通の値を最後に置く
+    /// コピーする文面。フレームどうしを比べるための欄を先に、採点全体で共通の値を最後に置く
     private var copyText: String {
         let sections = [
             (Self.frameSectionTitle, frameLines),
             (Self.probeSectionTitle, probeLines),
-            (Self.videoSectionTitle, videoLines)
+            (Self.runSectionTitle, runLines)
         ]
         let body = sections.map { title, lines in
             (["[\(title)]"] + lines).joined(separator: "\n")
@@ -214,7 +211,7 @@ struct ScoringDebugPanel: View {
         // 風景モードでは人物スコアを品質の計算に使わない
         let personNote = isPersonMode ? "" : "（未使用）"
         return [
-            Self.finalScoreText(breakdown),
+            "点数 \(breakdown.frameScore)",
             "品質 \(Self.unit(breakdown.quality))（減点適用後）",
             "明るさ \(Self.unit(measurements.averageLuminance))  コントラスト \(Self.unit(measurements.contrast))  鮮明さ（縮小画像）\(Self.unit(measurements.sharpness))",
             "白飛び \(Self.percent(measurements.overexposedRatio)) → 減点 \(penaltyText)",
@@ -223,42 +220,10 @@ struct ScoringDebugPanel: View {
         ]
     }
 
-    /// 最終点の式。動画全体の点数は、このフレームを採点した時点の値（下段の現在の値とは食い違いうる）
-    private static func finalScoreText(_ breakdown: FrameScoreBreakdown) -> String {
-        guard let videoScore = breakdown.videoScore else {
-            let note = VideoScoringViewModel.usesVideoWideScore ? "（採点時点で動画全体は未着）" : ""
-            return "最終点 \(breakdown.finalScore) = 単体 \(breakdown.frameScore)\(note)"
-        }
-        return String(
-            format: "最終点 %d = 動画全体 %d（採点時点）×%.1f + 単体 %d×%.1f",
-            breakdown.finalScore,
-            videoScore,
-            FrameScoring.videoScoreWeight,
-            breakdown.frameScore,
-            FrameScoring.frameScoreWeight
-        )
-    }
-
-    private var videoLines: [String] {
+    private var runLines: [String] {
         let durationLine = scoringDuration.map { String(format: "採点時間 %.1f秒", $0) }
             ?? "採点時間 未確定（採点中、または中断）"
-        guard VideoScoringViewModel.usesVideoWideScore else {
-            return [durationLine, "動画全体の採点: 無効（フレームの点数には使わない）"]
-        }
-        return [durationLine] + videoScoreLines
-    }
-
-    private var videoScoreLines: [String] {
-        guard let breakdown = videoBreakdown else {
-            return ["動画全体の採点: 未着（C++コアで採点中、または採点不可）"]
-        }
-        let scoreText = breakdown.weightedScore.map(String.init) ?? "計算不可"
-        let header = "動画全体の点数 \(scoreText)（\(breakdown.mode == .person ? "人物" : "風景")モード）"
-        let metricLines = breakdown.metrics.map { metric in
-            let name = metric.id.padding(toLength: 11, withPad: " ", startingAt: 0)
-            return String(format: "%@ score %.3f × 重み %.2f  raw %.4f", name, metric.score, metric.weight, metric.raw)
-        }
-        return [header] + metricLines
+        return [durationLine]
     }
 
     private static func unit(_ value: Double) -> String {
