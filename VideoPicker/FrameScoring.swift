@@ -32,12 +32,8 @@ struct FrameScoreBreakdown: Equatable, Sendable {
     let overexposurePenalty: Double
     /// 減点適用後の品質（0〜1）
     let quality: Double
-    /// このフレーム単体の点数
+    /// このフレームの点数。一覧に表示する
     let frameScore: Int
-    /// 採点時点で届いていた動画全体の点数。まだ届いていなければnil
-    let videoScore: Int?
-    /// 一覧に表示する最終点
-    let finalScore: Int
 }
 
 /// フレーム1枚の採点計算
@@ -69,12 +65,9 @@ enum FrameScoring {
     private static let personScoreWhenMostlyClipped = 0.1
     private static let personScoreDefault = 0.2
 
-    /// 点数の下限と、品質に応じて加算する幅（単体の点数は55〜100になる）
+    /// 点数の下限と、品質に応じて加算する幅（点数は55〜100になる）
     private static let baseScore = 55
     private static let qualityScoreRange = 45.0
-    /// 最終点に占める動画全体の点数とフレーム単体の点数の割合
-    static let videoScoreWeight = 0.7
-    static let frameScoreWeight = 0.3
 
     /// 画像をgridSize四方に縮小して輝度（0〜1）の配列にする。描画できない場合はnilを返す
     static func luminanceGrid(of cgImage: CGImage) -> [Double]? {
@@ -136,8 +129,7 @@ enum FrameScoring {
     static func breakdown(
         measurements: FrameMeasurements,
         mode: ScoringMode,
-        faceAnalysis: FrameFaceAnalysis?,
-        videoScore: Int?
+        faceAnalysis: FrameFaceAnalysis?
     ) -> FrameScoreBreakdown {
         // 人物スコア: 顔検出の結果があれば顔の鮮明さを優先し、なければ従来のヒューリスティックを使う
         let personScore = faceAnalysis.map { analysis in
@@ -174,17 +166,8 @@ enum FrameScoring {
             personScore: personScore,
             overexposurePenalty: penalty,
             quality: quality,
-            frameScore: frameScore,
-            videoScore: videoScore,
-            finalScore: finalScore(frameScore: frameScore, videoScore: videoScore)
+            frameScore: frameScore
         )
-    }
-
-    /// 動画全体の点数が届いていればフレーム単体の点数と混ぜ、届いていなければ単体の点数をそのまま使う
-    static func finalScore(frameScore: Int, videoScore: Int?) -> Int {
-        guard let videoScore else { return frameScore }
-        let blended = (Double(videoScore) * videoScoreWeight + Double(frameScore) * frameScoreWeight).rounded()
-        return clampedScore(Int(blended))
     }
 
     private static func clampedScore(_ score: Int) -> Int {

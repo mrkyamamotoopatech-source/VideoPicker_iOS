@@ -8,15 +8,18 @@
 import AVFoundation
 import Photos
 import UIKit
-#if canImport(VideoPickerScoring)
-import VideoPickerScoring
-#endif
 
 /// 動作確認用のログ。Debugビルドでのみ出力する
 private func debugLog(_ message: @autoclosure () -> String) {
 #if DEBUG
     print(message())
 #endif
+}
+
+/// 実測用のログ。開発者の手元のビルドであれば、Releaseビルドでも出力する（実際の速度で測るため）
+private func developerLog(_ message: @autoclosure () -> String) {
+    guard DeveloperBuild.isEnabled else { return }
+    print(message())
 }
 
 struct ScoredFrame: Identifiable {
@@ -98,12 +101,8 @@ final class VideoScoringViewModel: ObservableObject {
     private var scoringTask: Task<Void, Never>?
     /// 採点の実行ごとの通し番号。古いタスクの終了処理を見分けるために使う
     private var runTracker = ScoringRunTracker()
-    /// 動画全体の点数の内訳。C++コアでの採点が終わるまではnil
-    @Published private(set) var videoScoreBreakdown: VideoScoreBreakdown?
-    private var weightedScore: Int? { videoScoreBreakdown?.weightedScore }
-#if canImport(VideoPickerScoring)
-    private var weightedScoreTask: Task<VideoScoreBreakdown?, Never>?
-#endif
+    /// 直近の採点にかかった時間（秒）。採点が最後まで終わるまではnil。開発用の詳細表示に使う
+    @Published private(set) var scoringDuration: TimeInterval?
 
     private let asset: PHAsset
     private let assetLoader: VideoAssetLoader
@@ -123,11 +122,6 @@ final class VideoScoringViewModel: ObservableObject {
         self.asset = asset
         self.assetLoader = assetLoader
         self.personBlurScorer = personBlurScorer
-#if canImport(VideoPickerScoring)
-        NSLog("VideoPickerScoring canImport = true")
-#else
-        NSLog("VideoPickerScoring canImport = false")
-#endif
     }
 
     func rescore(for mode: ScoringMode) {
@@ -156,6 +150,7 @@ final class VideoScoringViewModel: ObservableObject {
         runTracker = runTracker.advanced()
         let runID = runTracker.latestRunID
         isScoring = true
+        scoringDuration = nil
 
         // Detached Taskで採点処理を実行（ViewControllerのライフサイクルに依存しない）
         scoringTask = Task.detached { [weak self] in
@@ -172,11 +167,6 @@ final class VideoScoringViewModel: ObservableObject {
         runTracker = runTracker.advanced()
         scoringTask?.cancel()
         scoringTask = nil
-#if canImport(VideoPickerScoring)
-        weightedScoreTask?.cancel()
-        weightedScoreTask = nil
-#endif
-        videoScoreBreakdown = nil
         isScoring = false
     }
 
@@ -251,8 +241,6 @@ final class VideoScoringViewModel: ObservableObject {
             reader.add(output)
             
             guard reader.startReading() else { return }
-            
-            startWeightedScoreLoad(for: asset, quality: scoringQuality)
             
             // 早期スキップ戦略の状態管理
             var adaptiveFrameSkip = 1 // フレームスキップ間隔
@@ -366,16 +354,22 @@ final class VideoScoringViewModel: ObservableObject {
             
             // 最終統計ログ
             let processingTime = Date().timeIntervalSince(processingStartTime)
+            scoringDuration = processingTime
             let skipRate = totalFramesRead > 0 ? Double(totalFramesSkipped) / Double(totalFramesRead) * 100 : 0
             let fastSkipRate = totalFramesProcessed > 0 ? Double(fastPersonSkipCount) / Double(totalFramesProcessed) * 100 : 0
             
-            debugLog("📊 [高速化統計]")
-            debugLog("  処理時間: \(String(format: "%.2f", processingTime))秒")
-            debugLog("  総読み込み: \(totalFramesRead)フレーム")
-            debugLog("  実際処理: \(totalFramesProcessed)フレーム")
-            debugLog("  間隔スキップ: \(totalFramesSkipped)フレーム (\(String(format: "%.1f", skipRate))%)")
-            debugLog("  人物なしスキップ: \(fastPersonSkipCount)フレーム (\(String(format: "%.1f", fastSkipRate))%)")
-            debugLog("  処理効率: \(String(format: "%.1f", Double(totalFramesProcessed) / processingTime))fps")
+            developerLog("📊 [高速化統計]")
+            developerLog("  処理時間: \(String(format: "%.2f", processingTime))秒")
+            if totalFramesRead > 0 {
+                // スキップの効き方に左右されないよう、読み込んだフレーム数で割る（動画どうしの比較用）
+                let secondsPerThousandFrames = processingTime / Double(totalFramesRead) * 1000
+                developerLog("  1000フレームあたり: \(String(format: "%.2f", secondsPerThousandFrames))秒（総読み込み基準）")
+            }
+            developerLog("  総読み込み: \(totalFramesRead)フレーム")
+            developerLog("  実際処理: \(totalFramesProcessed)フレーム")
+            developerLog("  間隔スキップ: \(totalFramesSkipped)フレーム (\(String(format: "%.1f", skipRate))%)")
+            developerLog("  人物なしスキップ: \(fastPersonSkipCount)フレーム (\(String(format: "%.1f", fastSkipRate))%)")
+            developerLog("  処理効率: \(String(format: "%.1f", Double(totalFramesProcessed) / processingTime))fps")
             if scoringMode == .person {
                 logPersonDetectionSummary(context: "フレーム採点")
             }
@@ -409,13 +403,26 @@ final class VideoScoringViewModel: ObservableObject {
                     let bestFrame = topFrames.max { $0.score < $1.score }!.withSegmentBest(true)
                     self.scoredFrames.append(bestFrame)
                 }
+
+                developerLog("  \(Self.scoreSummaryText(self.scoredFrames.map(\.score)))")
             }
-            
+
         } catch {
             NSLog("Frame scoring failed: %@", "\(error)")
         }
     }
     
+    /// 採点結果の点数の集計。実測ログで、設定や実装を変える前後の点数を見比べるために使う。
+    /// 同じ動画・同じ設定でも一覧に残るフレームが実行ごとに少し変わるので、完全には一致しない
+    nonisolated static func scoreSummaryText(_ scores: [Int]) -> String {
+        guard let minimum = scores.min(), let maximum = scores.max() else {
+            return "点数: 0件"
+        }
+        let total = scores.reduce(0, +)
+        let average = Double(total) / Double(scores.count)
+        return String(format: "点数: %d件 合計 %d 平均 %.1f 最小 %d 最大 %d", scores.count, total, average, minimum, maximum)
+    }
+
     // 早期スキップ戦略情報
     private struct SkipStrategyInfo {
         let lowScoreStreak: Int
@@ -541,7 +548,6 @@ final class VideoScoringViewModel: ObservableObject {
         var processedFrames: [ScoredFrame] = []
         
         // MainActorプロパティを先にキャプチャ
-        let currentWeightedScore = weightedScore
         let currentScoringMode = scoringMode
         
         var localFastPersonSkipCount = 0
@@ -566,7 +572,6 @@ final class VideoScoringViewModel: ObservableObject {
                         let frame = self.scoredFrame(
                             for: image,
                             time: time,
-                            weightedScore: currentWeightedScore,
                             mode: currentScoringMode,
                             faceAnalysis: faceAnalysis
                         )
@@ -651,69 +656,6 @@ final class VideoScoringViewModel: ObservableObject {
         )
     }
     
-    private func processBatch(_ batch: [(UIImage, CMTime)], topFrames: inout [ScoredFrame], maxKeep: Int) async {
-        // MainActorプロパティを先にキャプチャ
-        let currentWeightedScore = weightedScore
-        let currentScoringMode = scoringMode
-        
-        await withTaskGroup(of: ScoredFrame?.self) { group in
-            // バッチ内の各フレームを並列処理
-            for (image, time) in batch {
-                group.addTask { [weak self] in
-                    guard let self = self else { return nil }
-                    return autoreleasepool {
-                        let faceAnalysis = currentScoringMode == .person ? self.personBlurScorer?.analyze(image) : nil
-                        return self.scoredFrame(
-                            for: image,
-                            time: time,
-                            weightedScore: currentWeightedScore,
-                            mode: currentScoringMode,
-                            faceAnalysis: faceAnalysis
-                        )
-                    }
-                }
-            }
-            
-            // 結果を収集してリアルタイムで表示
-            for await result in group {
-                if let frame = result {
-                    // 60点以上のフレームのみ保持
-                    if frame.score >= 60 {
-                        topFrames.append(frame)
-                        
-                        // リアルタイムでUIを更新（区間ベストフラグはなし）
-                        await MainActor.run {
-                            // 既存のscoredFramesに新しいフレームを追加
-                            var currentFrames = self.scoredFrames
-                            // フラグを無効化したフレームを追加
-                            var frameWithoutFlag = frame
-                            frameWithoutFlag.isSegmentBest = false
-                            currentFrames.append(frameWithoutFlag)
-                            
-                            // 時間の昇順でソート
-                            let sortedFrames = currentFrames.sorted { CMTimeCompare($0.time, $1.time) < 0 }
-                            
-                            // フレーム数を制限（区間ベストフラグは設定しない）
-                            if sortedFrames.count > maxKeep {
-                                // 時間軸バランスを保った選択（フラグなし版）
-                                self.scoredFrames = self.selectTimeBalancedFramesWithoutFlag(sortedFrames, maxCount: maxKeep)
-                            } else {
-                                self.scoredFrames = sortedFrames
-                            }
-                        }
-                    }
-                    
-                    // topFramesも同様にメモリ制限を適用（念のため）
-                    if topFrames.count > maxKeep * 2 { // scoredFramesより多めに保持
-                        // 高スコアのフレームを優先的に保持
-                        topFrames.sort { $0.score > $1.score }
-                        topFrames = Array(topFrames.prefix(maxKeep * 2))
-                    }
-                }
-            }
-        }
-    }
-    
     private nonisolated func pixelBufferToUIImage(_ pixelBuffer: CVPixelBuffer, transform: CGAffineTransform) -> UIImage? {
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         let context = CIContext(options: nil)
@@ -762,61 +704,34 @@ final class VideoScoringViewModel: ObservableObject {
         }
     }
     
-
-    private func startWeightedScoreLoad(for asset: AVAsset, quality: ScoringQuality) {
-#if canImport(VideoPickerScoring)
-        weightedScoreTask?.cancel()
-        videoScoreBreakdown = nil
-        let mode = scoringMode
-        let scorer = personBlurScorer
-        let task = Task.detached { [asset] in
-            await Self.computeWeightedScore(from: asset, mode: mode, quality: quality, personBlurScorer: scorer)
-        }
-        weightedScoreTask = task
-        Task { [weak self] in
-            guard let self else { return }
-            let breakdown = await task.value
-            if Task.isCancelled { return }
-            await MainActor.run {
-                self.videoScoreBreakdown = breakdown
-            }
-        }
-#endif
-    }
-
-
-    private func logPersonDetectionSummary(context: String) {
-        Self.logPersonDetectionSummary(personBlurScorer, context: context)
-    }
-
     /// 動作確認用: 顔検出の利用状況を出力する。検出器が使えなかった場合もその旨を出す
-    private nonisolated static func logPersonDetectionSummary(_ scorer: PersonBlurScorer?, context: String) {
-        guard let scorer else {
+    private func logPersonDetectionSummary(context: String) {
+        guard let scorer = personBlurScorer else {
             debugLog("⚠️ [PersonDetection] 顔検出は無効（初期化失敗）。\(context)は従来の人物判定のみで実行")
             return
         }
         scorer.logSummary(context: context)
     }
 
-    /// フレーム1枚を採点する。画像を読めない場合はフレーム単体を0点として扱い、内訳は付けない
+    /// 画像を読めなかったフレームの点数
+    private static let unreadableFrameScore = 0
+
+    /// フレーム1枚を採点する。画像を読めない場合は0点として扱い、内訳は付けない
     private nonisolated func scoredFrame(
         for image: UIImage,
         time: CMTime,
-        weightedScore: Int?,
         mode: ScoringMode,
         faceAnalysis: FrameFaceAnalysis?
     ) -> ScoredFrame {
         guard let cgImage = image.cgImage, let luminance = FrameScoring.luminanceGrid(of: cgImage) else {
-            let score = FrameScoring.finalScore(frameScore: 0, videoScore: weightedScore)
-            return ScoredFrame(image: image, time: time, score: score)
+            return ScoredFrame(image: image, time: time, score: Self.unreadableFrameScore)
         }
         let breakdown = FrameScoring.breakdown(
             measurements: FrameScoring.measurements(luminance: luminance),
             mode: mode,
-            faceAnalysis: faceAnalysis,
-            videoScore: weightedScore
+            faceAnalysis: faceAnalysis
         )
-        return ScoredFrame(image: image, time: time, score: breakdown.finalScore, breakdown: breakdown)
+        return ScoredFrame(image: image, time: time, score: breakdown.frameScore, breakdown: breakdown)
     }
 
     // 早期スキップ用の軽量人物検出（16x16で高速チェック）
@@ -901,238 +816,6 @@ final class VideoScoringViewModel: ObservableObject {
         let remainingSeconds = totalSeconds % 60
         return String(format: "%d:%02d", minutes, remainingSeconds)
     }
-    
-#if canImport(VideoPickerScoring)
-    private nonisolated static func computeWeightedScore(
-        from asset: AVAsset,
-        mode: ScoringMode,
-        quality: ScoringQuality,
-        personBlurScorer: PersonBlurScorer?
-    ) async -> VideoScoreBreakdown? {
-        if Task.isCancelled { return nil }
-        guard let track = try? await asset.loadTracks(withMediaType: .video).first else {
-            return nil
-        }
-        // 縦向き動画はフレームの画素データが横倒しのままなので、顔検出に表示時の向きを渡す
-        let preferredTransform = (try? await track.load(.preferredTransform)) ?? .identity
-        let frameOrientation = imageOrientation(from: preferredTransform)
-        do {
-            let reader = try AVAssetReader(asset: asset)
-            let maxDimension = quality.imageSize
-            let outputSettings: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: maxDimension,
-                kCVPixelBufferHeightKey as String: maxDimension
-            ]
-            let output = AVAssetReaderTrackOutput(track: track, outputSettings: outputSettings)
-            output.alwaysCopiesSampleData = false
-            reader.add(output)
-            guard reader.startReading() else {
-                return nil
-            }
-
-            var config = VideoPickerScoring.defaultConfig()
-#if DEBUG
-            // フレームごとの指標をstderrに出す（量が多いのでDebugビルドのみ）
-            config.log_frame_details = 1
-#endif
-            let scorer = try VideoPickerScoring(config: config)
-            debugLog("📊 [VideoScoring] 動画採点を開始: モード=\(mode == .person ? "人物検出" : "風景")")
-
-            let chunkSize = 12
-            var frames: [FrameInput] = []
-            frames.reserveCapacity(chunkSize)
-            var totalFrames = 0
-            var scoreSums: [String: Float] = [:]
-            var rawSums: [String: Float] = [:]
-            let targetSampleCount = Int.max
-            let duration = (try? await asset.load(.duration)) ?? asset.duration
-            let durationSeconds = CMTimeGetSeconds(duration)
-            let nominalFrameRate = (try? await track.load(.nominalFrameRate)) ?? track.nominalFrameRate
-            let frameRate = max(nominalFrameRate, 1)
-            let estimatedFrames = durationSeconds.isFinite ? durationSeconds * Double(frameRate) : Double(targetSampleCount)
-            let sampleStride = 1
-            var frameIndex = 0
-
-            func merge(_ result: VideoQualityAggregate, frameCount: Int) {
-                let weight = Float(frameCount)
-                totalFrames += frameCount
-                for item in result.mean {
-                    scoreSums[item.id, default: 0] += item.score * weight
-                    rawSums[item.id, default: 0] += item.raw * weight
-                }
-            }
-
-            func analyzeChunk() throws {
-                guard !frames.isEmpty else { return }
-                let result: VideoQualityAggregate
-                switch mode {
-                case .person:
-                    // 顔検出が使える場合は顔領域の鮮明さ、使えない場合は従来の輝度ベースの値を渡す
-                    let personBlurScores = frames.map { frame in
-                        personBlurScorer?.personBlurRawScore(for: frame.pixelBuffer, orientation: frameOrientation)
-                            ?? Self.heuristicPersonBlurScore(from: frame.pixelBuffer)
-                    }
-                    NSLog(
-                        "VideoPickerScoring person mode: person-blur source=%@ count=%d",
-                        personBlurScorer == nil ? "heuristic" : "face-detection",
-                        personBlurScores.count
-                    )
-                    result = try scorer.analyze(frames: frames, personBlurScores: personBlurScores)
-                    debugLog("🎯 [PersonMode] フレーム\(frames.count)枚の採点完了 - person_blur含む総合採点")
-                case .scenery:
-                    result = try scorer.analyze(frames: frames)
-                    debugLog("🌅 [SceneryMode] フレーム\(frames.count)枚の採点完了 - OpenCVなしの基本採点")
-                }
-                
-                // 採点結果の詳細ログ
-                debugLog("📈 [採点結果] 平均スコア:")
-                for item in result.mean {
-                    debugLog("  - \(item.id): score=\(String(format: "%.3f", item.score)), raw=\(String(format: "%.3f", item.raw))")
-                }
-                
-                merge(result, frameCount: frames.count)
-                frames.removeAll(keepingCapacity: true)
-            }
-
-            while reader.status == .reading {
-                if Task.isCancelled {
-                    reader.cancelReading()
-                    return nil
-                }
-                autoreleasepool {
-                    guard let sampleBuffer = output.copyNextSampleBuffer(),
-                          let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-                        return
-                    }
-                    defer { frameIndex += 1 }
-                    guard frameIndex % sampleStride == 0 else { return }
-                    let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                    frames.append(FrameInput(pixelBuffer: pixelBuffer, timestamp: timestamp))
-                }
-                if frames.count >= chunkSize {
-                    try analyzeChunk()
-                }
-            }
-
-            if reader.status == .failed {
-                return nil
-            }
-
-            try analyzeChunk()
-
-            guard totalFrames > 0 else {
-                NSLog("VideoPickerScoring skipped: no frames extracted")
-                return nil
-            }
-
-            let orderedIds = scoreSums.keys.sorted()
-            let meanItems = orderedIds.map { id -> VideoQualityItem in
-                let meanScore = (scoreSums[id] ?? 0) / Float(totalFrames)
-                let meanRaw = (rawSums[id] ?? 0) / Float(totalFrames)
-                return VideoQualityItem(id: id, score: meanScore, raw: meanRaw)
-            }
-            NSLog("VideoPickerScoring analyze succeeded: meanCount=%d", meanItems.count)
-            let breakdown = VideoScoring.breakdown(
-                metrics: meanItems.map { (id: $0.id, score: $0.score, raw: $0.raw) },
-                mode: mode
-            )
-            let score = breakdown.weightedScore
-            
-            debugLog("✅ [動画採点完了] モード: \(mode == .person ? "人物検出" : "風景"), 総フレーム数: \(totalFrames)")
-            // MediaPipe / OpenCVが実際に呼ばれた回数を出す（風景モードでは顔検出を行わない）
-            if mode == .person {
-                logPersonDetectionSummary(personBlurScorer, context: "動画全体の採点")
-            }
-            debugLog("🏆 [最終スコア] 加重スコア: \(score ?? 0)")
-            
-            Self.logScoringDetails(items: meanItems, weightedScore: score, mode: mode)
-            return breakdown
-        } catch {
-            if case let VideoPickerScoringError.analyzeFailed(code) = error {
-                let message = Self.videoPickerScoringErrorMessage(for: code)
-                NSLog(
-                    "VideoPickerScoring analyze failed: code=%d (%@)",
-                    code,
-                    message
-                )
-            } else {
-                NSLog("VideoPickerScoring analyze failed: %@", "\(error)")
-            }
-            return nil
-        }
-    }
-#endif
-
-#if canImport(VideoPickerScoring)
-    private nonisolated static func logScoringDetails(items: [VideoQualityItem], weightedScore: Int?, mode: ScoringMode) {
-        let detailString = items
-            .map {
-                let scoreText = String(format: "%.3f", $0.score)
-                let rawText = String(format: "%.3f", $0.raw)
-                return "\($0.id)=\(scoreText) raw=\(rawText)"
-            }
-            .joined(separator: ", ")
-        let scoreText = weightedScore.map(String.init) ?? "nil"
-        NSLog("VideoPickerScoring details (mode=%@): %@ weightedScore=%@", "\(mode)", detailString, scoreText)
-    }
-
-    private nonisolated static func videoPickerScoringErrorMessage(for code: Int32) -> String {
-        switch code {
-        case 1:
-            return "invalid argument"
-        case 2:
-            return "allocation failure"
-        case 3:
-            return "ffmpeg error"
-        case 4:
-            return "decode error"
-        case 5:
-            return "unsupported frame input"
-        default:
-            return "unknown error"
-        }
-    }
-
-    private nonisolated static func heuristicPersonBlurScore(from pixelBuffer: CVPixelBuffer) -> Float {
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-
-        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
-            return 0
-        }
-
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        let sampleStride = max(1, min(width, height) / 64)
-
-        var count = 0
-        var mean = 0.0
-        var m2 = 0.0
-        let buffer = baseAddress.assumingMemoryBound(to: UInt8.self)
-
-        for y in stride(from: 0, to: height, by: sampleStride) {
-            let row = buffer.advanced(by: y * bytesPerRow)
-            for x in stride(from: 0, to: width, by: sampleStride) {
-                let pixel = row.advanced(by: x * 4)
-                let b = Double(pixel[0])
-                let g = Double(pixel[1])
-                let r = Double(pixel[2])
-                let luma = 0.114 * b + 0.587 * g + 0.299 * r
-                count += 1
-                let delta = luma - mean
-                mean += delta / Double(count)
-                let delta2 = luma - mean
-                m2 += delta * delta2
-            }
-        }
-
-        guard count > 1 else { return 0 }
-        let variance = m2 / Double(count - 1)
-        return Float(sqrt(variance) * 4.0)
-    }
-#endif
 }
 
 private func formatTimestamp(_ time: CMTime) -> String {

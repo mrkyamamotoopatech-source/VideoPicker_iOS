@@ -199,7 +199,8 @@ struct PersonBlurScorer: Sendable {
         return FrameFaceAnalysis(hasFace: true, faceSharpness: sharpness)
     }
 
-    /// C++コアへ渡すperson_blurの生値（大きいほど鮮明）。顔がなければフレーム全体で評価する。
+    /// ピクセルバッファから求めるperson_blurの生値（大きいほど鮮明）。顔がなければフレーム全体で評価する。
+    /// 動画全体の採点（C++コア）に渡していたもので、現在アプリからの呼び出しはない
     /// 動画フレームは画素データが回転していないため、表示時の向きをorientationで受け取る。
     /// 画像変換や検出に失敗した場合はnilを返す（0は「最もぼけている」を意味するため返さない）
     func personBlurRawScore(for pixelBuffer: CVPixelBuffer, orientation: UIImage.Orientation) -> Float? {

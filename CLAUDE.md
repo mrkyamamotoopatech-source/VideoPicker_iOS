@@ -50,6 +50,8 @@ swift test
 
 ### Three-Layer Architecture
 
+> 注: iOS アプリのフレーム採点は Swift（`FrameScoring.swift`）で完結しており、現在アプリは Core C++ Library と Swift Package Layer を呼び出していない（動画全体の採点を削除したため）。両者はリポジトリとリンク設定に残っている。
+
 **1. Core C++ Library (`core/`)**
 - **C ABI Interface**: `vp_analyzer.h` provides C-compatible interface for cross-platform use
 - **Video Analysis Engine**: `vp_analyzer.cpp` orchestrates frame analysis and metric aggregation
@@ -87,14 +89,14 @@ swift test
 - Requires `FRAMEWORK_SEARCH_PATHS` configuration
 
 **Scoring Modes**:
-- **Person Mode**: Uses OpenCV for person detection + core metrics for technical quality
-- **Scenery Mode**: Uses only core C++ metrics (sharpness, exposure, etc.)
+- **Person Mode**: Face detection and face sharpness (`PersonBlurScorer`) + frame measurements in `FrameScoring` (brightness, contrast, sharpness, overexposure penalty)
+- **Scenery Mode**: Uses only the frame measurements in `FrameScoring` (brightness, contrast, sharpness)
 
 **Frame Processing Flow**:
-1. `VideoDetailViewModel` extracts frames from video using AVFoundation
-2. Frames converted to `FrameInput` (CVPixelBuffer + timestamp)
-3. `VideoPickerScoring` converts to C struct format (`VpFrame`)
-4. Core C++ library processes frames and returns aggregated metrics
+1. `VideoScoringViewModel` reads frames from video using AVFoundation (`AVAssetReader`), downscaled to the scoring size
+2. Each frame is converted to `UIImage` and scored in parallel batches
+3. Person mode: `PersonBlurScorer` detects faces (MediaPipe) and measures face sharpness (OpenCV)
+4. `FrameScoring` computes the frame score from luminance measurements and the face analysis
 5. Results displayed in SwiftUI interface with scoring visualization
 
 ### Configuration and Extensibility

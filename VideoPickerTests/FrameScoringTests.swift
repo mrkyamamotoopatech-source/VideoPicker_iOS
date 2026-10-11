@@ -78,14 +78,12 @@ struct FrameScoreBreakdownTests {
     private func breakdown(
         _ luminance: [Double],
         mode: ScoringMode,
-        faceAnalysis: FrameFaceAnalysis? = nil,
-        videoScore: Int? = nil
+        faceAnalysis: FrameFaceAnalysis? = nil
     ) -> FrameScoreBreakdown {
         FrameScoring.breakdown(
             measurements: FrameScoring.measurements(luminance: luminance),
             mode: mode,
-            faceAnalysis: faceAnalysis,
-            videoScore: videoScore
+            faceAnalysis: faceAnalysis
         )
     }
 
@@ -106,7 +104,7 @@ struct FrameScoreBreakdownTests {
     }
 
     private func quality(_ measurements: FrameMeasurements, mode: ScoringMode) -> Double {
-        FrameScoring.breakdown(measurements: measurements, mode: mode, faceAnalysis: nil, videoScore: nil).quality
+        FrameScoring.breakdown(measurements: measurements, mode: mode, faceAnalysis: nil).quality
     }
 
     private func isClose(_ actual: Double, _ expected: Double) -> Bool {
@@ -160,21 +158,6 @@ struct FrameScoreBreakdownTests {
         #expect(result.frameScore == 66)
     }
 
-    @Test func finalScoreIsFrameScoreUntilVideoScoreArrives() {
-        let result = breakdown(LuminanceGrid.checkerboard(), mode: .person, videoScore: nil)
-
-        #expect(result.videoScore == nil)
-        #expect(result.finalScore == 72)
-    }
-
-    @Test func finalScoreBlendsVideoAndFrameScores() {
-        // 80 × 0.7 + 72 × 0.3 = 77.6 → 78
-        let result = breakdown(LuminanceGrid.checkerboard(), mode: .person, videoScore: 80)
-
-        #expect(result.videoScore == 80)
-        #expect(result.finalScore == 78)
-    }
-
     @Test func keepsFaceAnalysisForDisplay() {
         let face = FrameFaceAnalysis(hasFace: true, faceSharpness: 123)
 
@@ -184,66 +167,20 @@ struct FrameScoreBreakdownTests {
     }
 }
 
-struct VideoScoreBreakdownTests {
+struct ScoreSummaryTextTests {
 
-    private func scores(_ value: Float) -> [String: Float] {
-        Dictionary(uniqueKeysWithValues: VideoScoring.metricIDs.map { ($0, value) })
+    @Test func reportsZeroCountWhenThereAreNoScores() {
+        #expect(VideoScoringViewModel.scoreSummaryText([]) == "点数: 0件")
     }
 
-    @Test func allPerfectMetricsGiveFullScore() {
-        #expect(VideoScoring.weightedScore(scores: scores(1), mode: .person) == 100)
-        #expect(VideoScoring.weightedScore(scores: scores(1), mode: .scenery) == 100)
+    @Test func reportsCountTotalAverageAndRange() {
+        // 合計 280、平均 93.33… → 93.3
+        let summary = VideoScoringViewModel.scoreSummaryText([91, 96, 93])
+
+        #expect(summary == "点数: 3件 合計 280 平均 93.3 最小 91 最大 96")
     }
 
-    @Test func weightsDependOnMode() {
-        let onlyPersonBlur = scores(0).merging(["person_blur": 1]) { _, new in new }
-
-        #expect(VideoScoring.weightedScore(scores: onlyPersonBlur, mode: .person) == 50)
-        #expect(VideoScoring.weightedScore(scores: onlyPersonBlur, mode: .scenery) == 2)
-    }
-
-    // 指標を1つだけ満点にしたときの点数で、モードごとの重みを固定する
-    @Test(arguments: [
-        ("sharpness", 15, 40),
-        ("motion_blur", 20, 10),
-        ("exposure", 10, 40),
-        ("noise", 5, 8),
-        ("person_blur", 50, 2)
-    ])
-    func eachMetricHasItsOwnWeight(id: String, personScore: Int, sceneryScore: Int) {
-        let onlyOne = scores(0).merging([id: 1]) { _, new in new }
-
-        #expect(VideoScoring.weightedScore(scores: onlyOne, mode: .person) == personScore)
-        #expect(VideoScoring.weightedScore(scores: onlyOne, mode: .scenery) == sceneryScore)
-    }
-
-    @Test(arguments: [ScoringMode.person, ScoringMode.scenery])
-    func weightsCoverEveryMetricAndSumToOne(mode: ScoringMode) {
-        let weights = VideoScoring.weights(for: mode)
-
-        #expect(Set(weights.keys) == Set(VideoScoring.metricIDs))
-        #expect(abs(weights.values.reduce(0, +) - 1) < 1e-5)
-    }
-
-    @Test func outOfRangeScoresAreClamped() {
-        #expect(VideoScoring.weightedScore(scores: scores(5), mode: .person) == 100)
-        #expect(VideoScoring.weightedScore(scores: scores(-1), mode: .person) == 0)
-    }
-
-    @Test func returnsNilWhenAMetricIsMissing() {
-        let missingNoise = scores(1).filter { $0.key != "noise" }
-
-        #expect(VideoScoring.weightedScore(scores: missingNoise, mode: .person) == nil)
-    }
-
-    @Test func breakdownListsEveryMetricWithItsWeight() {
-        let measured = VideoScoring.metricIDs.map { (id: $0, score: Float(1), raw: Float(3)) }
-
-        let result = VideoScoring.breakdown(metrics: measured, mode: .person)
-
-        #expect(result.weightedScore == 100)
-        #expect(result.metrics.map(\.id) == VideoScoring.metricIDs)
-        #expect(result.metrics.first { $0.id == "person_blur" }?.weight == 0.5)
-        #expect(result.metrics.allSatisfy { $0.raw == 3 })
+    @Test func reportsSingleScoreAsBothMinimumAndMaximum() {
+        #expect(VideoScoringViewModel.scoreSummaryText([72]) == "点数: 1件 合計 72 平均 72.0 最小 72 最大 72")
     }
 }
