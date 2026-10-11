@@ -159,7 +159,11 @@ struct ScoringDebugPanel: View {
         // 開発用の表示なので、翻訳対象（文字列カタログ）に入らないようStringで渡す
         let title: String = didCopy ? "コピーしました" : "内容をコピー"
         return Button {
-            UIPasteboard.general.string = copyText
+            let text = copyText
+            UIPasteboard.general.string = text
+            // クリップボードの連係がMacへ届かないことがあるので、Xcodeのコンソールにも同じ文面を出す。
+            // このパネルは開発者の手元のビルドでしか表示されない
+            print("📋 [採点の詳細]\n\(text)\n📋 [ここまで]")
             didCopy = true
             copyResetTask?.cancel()
             copyResetTask = Task {
