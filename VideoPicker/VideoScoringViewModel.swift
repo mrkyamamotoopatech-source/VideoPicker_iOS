@@ -522,7 +522,7 @@ final class VideoScoringViewModel: ObservableObject {
 
     /// 一段目の最終一覧を時刻順に1枚ずつオリジナル解像度で測り、点数と区間ベストを付け直す。
     /// 一覧に残るフレームと並び順は変えない。中止された場合は何もしない。
-    /// 顔を測れたフレームが1枚もなければ、一段目の点数と区間ベストのままにする。
+    /// 顔を測れたフレームが過半数に届かなければ、一段目の点数と区間ベストのままにする。
     /// 時間には、1枚ごとにメインスレッドへ戻る待ちも含まれる（画面を操作していると長く出る）
     private func applySecondStage(asset: AVAsset, firstStageFrames: [ScoredFrame]) async {
         guard !firstStageFrames.isEmpty else { return }
@@ -564,7 +564,7 @@ final class VideoScoringViewModel: ObservableObject {
             developerLog("  \(line)")
         }
         guard let grades else {
-            developerLog("  反映: なし（顔を測れたフレームがないため、一段目の結果のまま）")
+            developerLog("  反映: なし（顔を測れたフレームが過半数に届かないため、一段目の結果のまま）")
             for (index, frame) in firstStageFrames.enumerated() {
                 developerLog("  \(frame.timeLabel) 一段目\(frame.score) | \(SecondStageSummary.text(for: run.measurements[index]))")
             }

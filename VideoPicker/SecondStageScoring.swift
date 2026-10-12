@@ -46,11 +46,14 @@ enum SecondStageScoring {
     static let brightnessLimitSpreadMultiplier = 1.5
 
     /// 入力と同じ順で結果を返す。
-    /// 顔を測れたフレームが1枚もない、または件数が合わない場合はnilを返す（一段目の結果のままにする）
+    /// 顔を測れたフレームが過半数に届かない、または件数が合わない場合はnilを返す（一段目の結果のままにする）。
+    /// 人は写っていても顔がほとんど写らない動画では、たまたま顔を測れた数枚の順位で全体を決めることになり、
+    /// ほかの大半がnoFaceScoreに下がって、区間ベストもほとんど付かなくなるため
     static func grades(times: [CMTime], measurements: [SecondStageMeasurement]) -> [SecondStageGrade]? {
         guard times.count == measurements.count else { return nil }
         let sharpnesses = measurements.map(faceSharpness)
-        guard sharpnesses.contains(where: { $0 != nil }) else { return nil }
+        let measuredFaceCount = sharpnesses.filter { $0 != nil }.count
+        guard hasEnoughFaces(measuredFaceCount: measuredFaceCount, frameCount: times.count) else { return nil }
         let brightnessLimit = faceBrightnessLimit(measurements)
         let isTooBright = measurements.map { measurement in
             guard let brightnessLimit, let brightness = faceBrightness(measurement) else { return false }
@@ -91,6 +94,11 @@ enum SecondStageScoring {
                 faceRank: sharperCount + 1
             )
         }
+    }
+
+    /// 顔を測れたフレームが、全体の過半数かどうか（ちょうど半分は含まない）
+    static func hasEnoughFaces(measuredFaceCount: Int, frameCount: Int) -> Bool {
+        measuredFaceCount * 2 > frameCount
     }
 
     /// 区間内の順位から点数を決める。自分より鮮明なフレームが0枚ならtopFaceScore、

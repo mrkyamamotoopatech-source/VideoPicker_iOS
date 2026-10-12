@@ -32,7 +32,8 @@ struct ScoringDebugPanel: View {
     private static let copiedFeedbackDuration: Duration = .seconds(1.5)
     private static let frameSectionTitle = "フレーム"
     private static let probeSectionTitle = "オリジナル解像度での候補値"
-    private static let secondStageSectionTitle = "二段目（顔の鮮明さの区間内の順位で、点数と星を決める）"
+    private static let appliedSecondStageSectionTitle = "二段目（顔の鮮明さの区間内の順位で、点数と星を決める）"
+    private static let unappliedSecondStageSectionTitle = "二段目の測定結果（点数と星には反映していない）"
     private static let runSectionTitle = "採点全体"
 
     var body: some View {
@@ -42,7 +43,7 @@ struct ScoringDebugPanel: View {
                     copyButton
                     section(title: Self.frameSectionTitle, lines: frameLines)
                     section(title: Self.probeSectionTitle, lines: probeLines)
-                    section(title: Self.secondStageSectionTitle, lines: secondStageLines)
+                    section(title: secondStageSectionTitle, lines: secondStageLines)
                     section(title: Self.runSectionTitle, lines: runLines)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -128,6 +129,11 @@ struct ScoringDebugPanel: View {
         ]
     }
 
+    /// 二段目の欄の見出し。反映しなかった採点（顔を測れたフレームが過半数に届かない、など）では、その旨を出す
+    private var secondStageSectionTitle: String {
+        isSecondStageApplied ? Self.appliedSecondStageSectionTitle : Self.unappliedSecondStageSectionTitle
+    }
+
     /// 二段目がこのフレームを測った結果。上の候補値と同じフレームを同じ方法で測るので、値は一致する想定
     private var secondStageLines: [String] {
         guard let measurement = frame.secondStage else {
@@ -169,7 +175,7 @@ struct ScoringDebugPanel: View {
         let sections = [
             (Self.frameSectionTitle, frameLines),
             (Self.probeSectionTitle, probeLines),
-            (Self.secondStageSectionTitle, secondStageLines),
+            (secondStageSectionTitle, secondStageLines),
             (Self.runSectionTitle, runLines)
         ]
         let body = sections.map { title, lines in
@@ -215,7 +221,9 @@ struct ScoringDebugPanel: View {
             ?? "採点時間 未確定（採点中、または中断）"
         let secondStageLine = secondStageRun.map { "二段目 " + VideoScoringViewModel.secondStageDurationText($0) }
             ?? "二段目 未実行（実行中、中断、または対象外）"
-        let appliedLine = "二段目の反映 \(isSecondStageApplied ? "あり" : "なし")"
+        // 二段目を最後まで実行したのに反映していないのは、顔を測れたフレームが過半数に届かなかった場合
+        let unappliedReason = secondStageRun == nil ? "" : "（顔を測れたフレームが過半数に届かない）"
+        let appliedLine = "二段目の反映 \(isSecondStageApplied ? "あり" : "なし" + unappliedReason)"
         return [durationLine, secondStageLine, appliedLine]
     }
 
