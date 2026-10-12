@@ -188,6 +188,36 @@ struct FrameSelectionTimeBalancedTests {
     }
 }
 
+struct TimeSegmentsTests {
+
+    @Test func countIsOneTenthOfTargetBetweenOneAndTen() {
+        #expect(TimeSegments(times: [0, 10], targetCount: 5).count == 1)
+        #expect(TimeSegments(times: [0, 10], targetCount: 20).count == 2)
+        #expect(TimeSegments(times: [0, 10], targetCount: 188).count == 10)
+        #expect(TimeSegments(times: [0, 10], targetCount: 400).count == 10)
+    }
+
+    @Test func splitsTheTimeRangeEvenly() {
+        let segments = TimeSegments(times: [10, 30], targetCount: 20)
+
+        #expect(segments.index(of: 10) == 0)
+        #expect(segments.index(of: 19.9) == 0)
+        #expect(segments.index(of: 20) == 1)
+    }
+
+    @Test func lastTimeBelongsToTheFinalSegment() {
+        let segments = TimeSegments(times: [0, 100], targetCount: 100)
+
+        #expect(segments.index(of: 100) == 9)
+    }
+
+    @Test func zeroDurationAndInvalidTimesFallIntoTheFirstSegment() {
+        #expect(TimeSegments(times: [5, 5, 5], targetCount: 30).index(of: 5) == 0)
+        #expect(TimeSegments(times: [0, 100], targetCount: 100).index(of: .nan) == 0)
+        #expect(TimeSegments(times: [], targetCount: 100).index(of: 3) == 0)
+    }
+}
+
 struct FrameSelectionTopScoringTests {
 
     @Test func keepsFramesAsIsWhenWithinLimit() {

@@ -38,18 +38,12 @@ enum FrameSelection {
 
         let keepsAll = frames.count <= maxCount
         let targetCount = min(maxCount, frames.count)
-        let segmentCount = max(1, min(maxSegmentCount, targetCount / framesPerSegmentUnit))
-        let framesPerSegment = targetCount / segmentCount
-        let extraFrames = targetCount % segmentCount
+        let segments = TimeSegments(times: frames.map { $0.time.seconds }, targetCount: targetCount)
+        let framesPerSegment = targetCount / segments.count
+        let extraFrames = targetCount % segments.count
+        let framesBySegment = Dictionary(grouping: frames) { segments.index(of: $0.time.seconds) }
 
-        let times = frames.map { $0.time.seconds }.filter(\.isFinite)
-        let firstTime = times.min() ?? 0
-        let duration = (times.max() ?? 0) - firstTime
-        let framesBySegment = Dictionary(grouping: frames) { frame in
-            segmentIndex(of: frame.time.seconds, firstTime: firstTime, duration: duration, segmentCount: segmentCount)
-        }
-
-        let selected = (0..<segmentCount).flatMap { index -> [ScoredFrame] in
+        let selected = (0..<segments.count).flatMap { index -> [ScoredFrame] in
             let ranked = (framesBySegment[index] ?? []).sorted(by: isOrderedBefore)
             let quota = keepsAll ? ranked.count : framesPerSegment + (index < extraFrames ? 1 : 0)
             return ranked.prefix(quota).enumerated().map { rank, frame in
@@ -58,12 +52,30 @@ enum FrameSelection {
         }
         return selected.sorted { CMTimeCompare($0.time, $1.time) < 0 }
     }
+}
 
-    /// 時刻が何番目の区間に入るか。最後のフレームは最終区間に含める
-    private static func segmentIndex(of time: Double, firstTime: Double, duration: Double, segmentCount: Int) -> Int {
+/// 動画の時間を等分した区間。一覧の選抜と二段目の採点で、同じ分け方を使う
+struct TimeSegments: Equatable {
+    /// 区間の数。対象の枚数の10分の1で、1〜FrameSelection.maxSegmentCount
+    let count: Int
+    private let firstTime: Double
+    private let duration: Double
+
+    /// timesは対象のフレームの時刻（秒）。有限でない時刻は範囲の計算から除く
+    init(times: [Double], targetCount: Int) {
+        let finiteTimes = times.filter(\.isFinite)
+        let firstTime = finiteTimes.min() ?? 0
+        self.count = max(1, min(FrameSelection.maxSegmentCount, targetCount / FrameSelection.framesPerSegmentUnit))
+        self.firstTime = firstTime
+        self.duration = (finiteTimes.max() ?? firstTime) - firstTime
+    }
+
+    /// 時刻が何番目の区間に入るか。最後の時刻は最終区間に含める。
+    /// 有限でない時刻と、長さが0の場合（全部同じ時刻）は最初の区間にする
+    func index(of time: Double) -> Int {
         guard duration > 0, time.isFinite else { return 0 }
-        let position = (time - firstTime) / duration * Double(segmentCount)
-        return min(segmentCount - 1, max(0, Int(position)))
+        let position = (time - firstTime) / duration * Double(count)
+        return min(count - 1, max(0, Int(position)))
     }
 }
 
