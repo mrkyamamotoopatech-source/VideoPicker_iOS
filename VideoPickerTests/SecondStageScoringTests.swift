@@ -198,3 +198,155 @@ struct SecondStageScoringTests {
         #expect(SecondStageScoring.score(sharperCount: 1, faceCount: 5) == 92)
     }
 }
+
+struct SecondStageBrightnessTests {
+
+    private func face(sharpness: Float, brightness: Float) -> SecondStageMeasurement {
+        SecondStageFixtures.measurement(faceCount: 1, sharpness: sharpness, brightness: brightness)
+    }
+
+    @Test func quantileInterpolatesBetweenNeighbors() {
+        let values: [Double] = [0, 10, 20, 30, 40, 50, 60, 70, 80]
+
+        #expect(SecondStageScoring.quantile(0.25, ofSorted: values) == 20)
+        #expect(SecondStageScoring.quantile(0.75, ofSorted: values) == 60)
+        #expect(SecondStageScoring.quantile(0.5, ofSorted: [1, 2]) == 1.5)
+        #expect(SecondStageScoring.quantile(0.75, ofSorted: [7]) == 7)
+    }
+
+    @Test func limitIsUpperQuartilePlusOneAndAHalfTimesTheMiddleSpread() {
+        // 4分の1の境目は110と130なので、境目は 130 + 1.5 × 20 = 160
+        let brightnesses: [Float] = [100, 105, 110, 115, 120, 125, 130, 135, 250]
+        let measurements = brightnesses.map { face(sharpness: 10, brightness: $0) }
+
+        #expect(SecondStageScoring.faceBrightnessLimit(measurements) == 160)
+    }
+
+    @Test func limitIgnoresFramesWithoutMeasuredFace() throws {
+        let faces: [SecondStageMeasurement] = (0..<8).map { face(sharpness: 10, brightness: Float(100 + $0)) }
+        let others: [SecondStageMeasurement] = [noFace, .imageUnavailable("x"), .probed(.renderFailed)]
+
+        let limit = try #require(SecondStageScoring.faceBrightnessLimit(faces))
+        #expect(SecondStageScoring.faceBrightnessLimit(faces + others) == limit)
+    }
+
+    @Test func limitIsJudgedFromEightFaces() {
+        let eight: [SecondStageMeasurement] = (0..<8).map { face(sharpness: 10, brightness: Float(100 + $0)) }
+
+        #expect(SecondStageScoring.faceBrightnessLimit(eight) != nil)
+        #expect(SecondStageScoring.faceBrightnessLimit(Array(eight.dropLast())) == nil)
+    }
+
+    @Test func noFrameIsTooBrightWhenAllFacesHaveTheSameBrightness() throws {
+        let measurements: [SecondStageMeasurement] = (0..<12).map { face(sharpness: Float(1 + $0), brightness: 123.4) }
+
+        let result = try #require(grades(measurements))
+
+        #expect(SecondStageScoring.faceBrightnessLimit(measurements) == Double(Float(123.4)))
+        #expect(result.allSatisfy { !$0.isFaceTooBright })
+    }
+
+    @Test func faceWithInvalidBrightnessIsNeitherCountedNorExcluded() throws {
+        // 明るさが測れなかった顔は境目の計算に入れず、明るすぎるとも判定しない
+        let normal: [SecondStageMeasurement] = (0..<8).map { face(sharpness: Float(1 + $0), brightness: Float(100 + $0)) }
+        let measurements = normal + [face(sharpness: 99, brightness: .nan)]
+
+        let result = try #require(grades(measurements))
+
+        #expect(SecondStageScoring.faceBrightnessLimit(measurements) == SecondStageScoring.faceBrightnessLimit(normal))
+        #expect(!result[8].isFaceTooBright)
+        #expect(result[8].isSegmentBest)
+    }
+
+    @Test func tooBrightFaceDoesNotTakeTheStarFromEquallySharpFace() throws {
+        let brightnesses: [Float] = [100, 105, 110, 115, 120, 125, 130, 135]
+        let normal: [SecondStageMeasurement] = brightnesses.enumerated().map { index, brightness in
+            face(sharpness: Float(1 + index), brightness: brightness)
+        }
+        // 明るすぎるフレームを、同じ鮮明さ（8）の候補より前の時刻に置く
+        let measurements = [face(sharpness: 8, brightness: 250)] + normal
+
+        let result = try #require(grades(measurements))
+
+        #expect(result[0].isFaceTooBright)
+        #expect(!result[0].isSegmentBest)
+        #expect(result[8].isSegmentBest)
+        #expect(result[8].score == 100)
+    }
+
+    @Test func brightnessJudgementDoesNotDependOnInputOrder() throws {
+        let measurements: [SecondStageMeasurement] = (0..<30).map { index in
+            let sharpness = Float((index * 13) % 17)
+            let brightness: Float = index == 11 ? 250 : Float(100 + (index * 7) % 30)
+            return face(sharpness: sharpness, brightness: brightness)
+        }
+        let times = measurements.indices.map { time(Double($0)) }
+
+        let forward = try #require(SecondStageScoring.grades(times: times, measurements: measurements))
+        let reversed = try #require(
+            SecondStageScoring.grades(times: times.reversed(), measurements: measurements.reversed())
+        )
+
+        #expect(forward == Array(reversed.reversed()))
+        #expect(forward.filter(\.isFaceTooBright).count == 1)
+    }
+
+    @Test func noLimitWhenTooFewFacesWereMeasured() throws {
+        // 顔が7枚では外れ値を判定しない。明るい1枚もふつうに順位が付く
+        let normal: [SecondStageMeasurement] = (0..<6).map { face(sharpness: Float(1 + $0), brightness: 100) }
+        let measurements = normal + [face(sharpness: 99, brightness: 250)]
+
+        #expect(SecondStageScoring.faceBrightnessLimit(measurements) == nil)
+        let result = try #require(grades(measurements))
+        #expect(result[6].score == 100)
+        #expect(result[6].isSegmentBest)
+        #expect(result.allSatisfy { !$0.isFaceTooBright })
+    }
+
+    @Test func tooBrightFaceIsExcludedFromRankingAndStar() throws {
+        // 9枚目だけ飛び抜けて明るい。鮮明さは最高だが、区間ベストにはしない
+        let brightnesses: [Float] = [100, 105, 110, 115, 120, 125, 130, 135]
+        let normal: [SecondStageMeasurement] = brightnesses.enumerated().map { index, brightness in
+            face(sharpness: Float(1 + index), brightness: brightness)
+        }
+
+        let result = try #require(grades(normal + [face(sharpness: 99, brightness: 250)]))
+
+        #expect(result[8].score == SecondStageScoring.tooBrightFaceScore)
+        #expect(result[8].isFaceTooBright)
+        #expect(!result[8].isSegmentBest)
+        #expect(result[8].faceRank == nil)
+        // 残りの8枚の中で順位を付ける
+        #expect(result[7].score == 100)
+        #expect(result[7].isSegmentBest)
+        #expect(result[7].faceRank == 1)
+        #expect(result[0].score == 70)
+        #expect(result[0].faceRank == 8)
+        #expect(result.prefix(8).allSatisfy { !$0.isFaceTooBright })
+    }
+
+    @Test func faceExactlyAtTheLimitIsKept() throws {
+        // 境目は160。ちょうど160のフレームは候補に残す
+        let brightnesses: [Float] = [100, 105, 110, 115, 120, 125, 130, 135, 160]
+        let measurements = brightnesses.map { face(sharpness: 10, brightness: $0) }
+
+        #expect(SecondStageScoring.faceBrightnessLimit(measurements) == 160)
+        let result = try #require(grades(measurements))
+        #expect(result.allSatisfy { !$0.isFaceTooBright })
+    }
+
+    @Test func segmentWhoseOnlyFaceIsTooBrightHasNoStar() throws {
+        // 前半の区間は顔が10枚。後半の区間は、明るすぎる顔が1枚と顔なしが9枚
+        let earlyScene: [SecondStageMeasurement] = (0..<10).map {
+            face(sharpness: Float(10 + $0), brightness: Float(100 + $0 * 5))
+        }
+        let lateScene = [face(sharpness: 30, brightness: 250)] + [SecondStageMeasurement](repeating: noFace, count: 9)
+
+        let result = try #require(grades(earlyScene + lateScene))
+
+        #expect(result[10].isFaceTooBright)
+        #expect(result[10].score == SecondStageScoring.tooBrightFaceScore)
+        #expect(result.suffix(10).allSatisfy { !$0.isSegmentBest })
+        #expect(result.filter(\.isSegmentBest).count == 1)
+    }
+}

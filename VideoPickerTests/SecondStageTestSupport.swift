@@ -8,8 +8,13 @@ import CoreGraphics
 
 /// テスト用の二段目の測定結果
 enum SecondStageFixtures {
-    /// 顔の数と、最大の顔の高さ・鮮明さだけを変えた測定結果。顔の数が0なら顔なし
-    static func measurement(faceCount: Int, faceHeight: CGFloat = 100, sharpness: Float = 10) -> SecondStageMeasurement {
+    /// 顔の数と、最大の顔の高さ・鮮明さ・明るさだけを変えた測定結果。顔の数が0なら顔なし
+    static func measurement(
+        faceCount: Int,
+        faceHeight: CGFloat = 100,
+        sharpness: Float = 10,
+        brightness: Float = 100
+    ) -> SecondStageMeasurement {
         let face = OriginalFrameProbe.Face(
             boundingBox: CGRect(x: 0, y: 0, width: 0.1, height: 0.1),
             pixelSize: CGSize(width: 80, height: faceHeight),
@@ -17,7 +22,7 @@ enum SecondStageFixtures {
             sizeNormalizedSharpness: sharpness,
             overexposedRatio: 0,
             saturatedRatio: 0,
-            meanLuminance: 100,
+            meanLuminance: brightness,
             captureQuality: nil
         )
         let probe = OriginalFrameProbe(

@@ -570,6 +570,9 @@ final class VideoScoringViewModel: ObservableObject {
             }
             return
         }
+        let tooBrightCount = grades.filter(\.isFaceTooBright).count
+        let limitText = Self.faceBrightnessLimitText(run.measurements)
+        developerLog("  顔の明るさの境目: \(limitText) 超えたフレーム \(tooBrightCount)枚（区間ベストの候補から外す）")
         let starredCount = grades.filter(\.isSegmentBest).count
         developerLog("  反映: あり 区間ベスト \(starredCount)枚 \(Self.scoreSummaryText(grades.map(\.score)))")
         for (index, frame) in firstStageFrames.enumerated() {
@@ -577,6 +580,15 @@ final class VideoScoringViewModel: ObservableObject {
             let measurementText = SecondStageSummary.text(for: run.measurements[index])
             developerLog("  \(frame.timeLabel) \(gradeText) | \(measurementText)")
         }
+    }
+
+    /// 顔の明るさの境目と、その計算の元になった値の文面（境目が効きすぎていないかを実測で見るため）
+    private nonisolated static func faceBrightnessLimitText(_ measurements: [SecondStageMeasurement]) -> String {
+        guard let quartiles = SecondStageScoring.faceBrightnessQuartiles(measurements),
+              let limit = SecondStageScoring.faceBrightnessLimit(measurements) else {
+            return "判定なし（顔を測れたフレームが少ない）"
+        }
+        return String(format: "%.1f（下位4分の1 %.1f、上位4分の1 %.1f）", limit, quartiles.lower, quartiles.upper)
     }
 
     /// 二段目にかかった時間の文面（実測ログと開発用パネルで共通）

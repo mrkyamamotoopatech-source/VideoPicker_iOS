@@ -167,6 +167,7 @@ struct SecondStageSummaryTests {
             "顔の鮮明さ: 最小 10.0 中央値 20.0 最大 30.0",
             "顔の高さ(px): 最小 100 中央値 150 最大 200",
             "顔の高さ(画面比%): 最小 10.0 中央値 10.0 最大 10.0",
+            "顔の明るさ: 最小 100.0 中央値 100.0 最大 100.0",
             "顔の数: 1件 2枚 / 2件以上 1枚"
         ])
     }
@@ -208,12 +209,22 @@ struct SecondStageSummaryTests {
         #expect(SecondStageSummary.gradeText(firstStageScore: 94, grade: best) == "一段目94 → 100 区間3 顔1位 ★")
         #expect(SecondStageSummary.gradeText(firstStageScore: 94, grade: second) == "一段目94 → 97 区間3 顔2位")
         #expect(SecondStageSummary.gradeText(firstStageScore: 96, grade: noFace) == "一段目96 → 60 区間10 顔を測れず")
+
+        let tooBright = SecondStageGrade(
+            score: 70,
+            isSegmentBest: false,
+            segmentIndex: 9,
+            faceRank: nil,
+            isFaceTooBright: true
+        )
+        #expect(SecondStageSummary.gradeText(firstStageScore: 94, grade: tooBright) == "一段目94 → 70 区間10 顔が明るすぎ")
     }
 
     @Test func describesEachKindOfMeasurement() {
         #expect(SecondStageSummary.text(for: measurement(faceCount: 0)) == "顔なし")
         #expect(SecondStageSummary.text(for: measurement(faceCount: 2, faceHeight: 120, sharpness: 15.4))
-            == "顔2件（高さの画面比 10.0% / 2.0%）最大の顔 80×120px 鮮明さ 15.4 大きさを揃えた鮮明さ 15.4")
+            == "顔2件（高さの画面比 10.0% / 2.0%）最大の顔 80×120px 鮮明さ 15.4 大きさを揃えた鮮明さ 15.4"
+                + " 明るさ 100.0 白飛び 0.0% 色の飽和 0.0%")
         #expect(SecondStageSummary.text(for: .probed(.renderFailed)) == "画像を描画できない")
         #expect(SecondStageSummary.text(for: .imageUnavailable("x")) == "画像を取り出せない（x）")
     }

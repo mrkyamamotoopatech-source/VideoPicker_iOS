@@ -11,8 +11,19 @@ struct SecondStageGrade: Equatable, Sendable {
     let isSegmentBest: Bool
     /// 何番目の区間か（0始まり）
     let segmentIndex: Int
-    /// 区間内の、顔を測れたフレームの中での順位（1始まり、同じ鮮明さは同じ順位）。顔を測れなかったフレームではnil
+    /// 区間内の、区間ベストの候補の中での順位（1始まり、同じ鮮明さは同じ順位）。
+    /// 顔を測れなかったフレームと、顔が明るすぎるフレームではnil
     let faceRank: Int?
+    /// 顔の明るさが、この動画の中で飛び抜けて高い（照明で顔が白く見える）。区間ベストの候補から外す
+    let isFaceTooBright: Bool
+
+    init(score: Int, isSegmentBest: Bool, segmentIndex: Int, faceRank: Int?, isFaceTooBright: Bool = false) {
+        self.score = score
+        self.isSegmentBest = isSegmentBest
+        self.segmentIndex = segmentIndex
+        self.faceRank = faceRank
+        self.isFaceTooBright = isFaceTooBright
+    }
 }
 
 /// 二段目の測定結果から点数と区間ベストを決める。
@@ -26,6 +37,13 @@ enum SecondStageScoring {
     /// 顔を測れなかったフレーム（顔なし、測定できず）の点数。一覧には残すが、顔を測れたフレームより必ず下にする。
     /// 顔なしには、顔検出の漏れや、人が遠くに写っているだけの良いフレームも混ざるので、除外はしない
     static let noFaceScore = 60
+    /// 顔が明るすぎるフレームの点数。顔は写っているので顔なしよりは上にするが、区間ベストの候補にはしない。
+    /// 区間内の最下位と同じ点数にそろえる
+    static let tooBrightFaceScore = bottomFaceScore
+    /// 顔の明るさの外れ値を判定するのに必要な、顔を測れたフレームの数。これより少ない動画では判定しない
+    static let minimumFacesForBrightnessLimit = 8
+    /// 外れ値の境目を、上位4分の1の境目から、中央の半分の幅の何倍だけ上に置くか（外れ値の判定で一般的な値）
+    static let brightnessLimitSpreadMultiplier = 1.5
 
     /// 入力と同じ順で結果を返す。
     /// 顔を測れたフレームが1枚もない、または件数が合わない場合はnilを返す（一段目の結果のままにする）
@@ -33,21 +51,34 @@ enum SecondStageScoring {
         guard times.count == measurements.count else { return nil }
         let sharpnesses = measurements.map(faceSharpness)
         guard sharpnesses.contains(where: { $0 != nil }) else { return nil }
+        let brightnessLimit = faceBrightnessLimit(measurements)
+        let isTooBright = measurements.map { measurement in
+            guard let brightnessLimit, let brightness = faceBrightness(measurement) else { return false }
+            return brightness > brightnessLimit
+        }
 
         let seconds = times.map(\.seconds)
         let segments = TimeSegments(times: seconds, targetCount: times.count)
         let segmentIndexes = seconds.map(segments.index(of:))
-        // 区間ごとの、顔を測れたフレームの位置
-        let facePositionsBySegment = Dictionary(grouping: times.indices.filter { sharpnesses[$0] != nil }) {
-            segmentIndexes[$0]
-        }
+        // 区間ごとの、区間ベストの候補（顔を測れて、明るすぎないフレーム）の位置
+        let candidatePositions = times.indices.filter { sharpnesses[$0] != nil && !isTooBright[$0] }
+        let candidatePositionsBySegment = Dictionary(grouping: candidatePositions) { segmentIndexes[$0] }
 
         return times.indices.map { position in
             let segmentIndex = segmentIndexes[position]
             guard let sharpness = sharpnesses[position] else {
                 return SecondStageGrade(score: noFaceScore, isSegmentBest: false, segmentIndex: segmentIndex, faceRank: nil)
             }
-            let peers = facePositionsBySegment[segmentIndex] ?? []
+            guard !isTooBright[position] else {
+                return SecondStageGrade(
+                    score: tooBrightFaceScore,
+                    isSegmentBest: false,
+                    segmentIndex: segmentIndex,
+                    faceRank: nil,
+                    isFaceTooBright: true
+                )
+            }
+            let peers = candidatePositionsBySegment[segmentIndex] ?? []
             let sharperCount = peers.filter { (sharpnesses[$0] ?? 0) > sharpness }.count
             // 同じ鮮明さが並んだら、時刻の早い1枚だけを区間ベストにする
             let hasEarlierTie = peers.contains { peer in
@@ -68,6 +99,44 @@ enum SecondStageScoring {
         guard faceCount > 1 else { return topFaceScore }
         let range = Double(topFaceScore - bottomFaceScore)
         return topFaceScore - Int((range * Double(sharperCount) / Double(faceCount - 1)).rounded())
+    }
+
+    /// 顔の明るさの外れ値の境目。これを超えるフレームは、照明で顔が白く見えるものとして
+    /// tooBrightFaceScoreの点数に固定し、区間ベストの候補と区間内の順位付けから外す。
+    /// 固定の数値は使わず、この動画で顔を測れたフレームの明るさの分布から決める
+    /// （上位4分の1の境目に、中央の半分の幅のbrightnessLimitSpreadMultiplier倍を足す）。
+    /// 顔を測れたフレームが少なく、判定しない場合はnil。
+    /// 明るさがほとんど変わらない動画では幅が狭くなり、少し明るいだけのフレームも超える
+    static func faceBrightnessLimit(_ measurements: [SecondStageMeasurement]) -> Double? {
+        guard let quartiles = faceBrightnessQuartiles(measurements) else { return nil }
+        return quartiles.upper + brightnessLimitSpreadMultiplier * (quartiles.upper - quartiles.lower)
+    }
+
+    /// 顔の明るさの、下位4分の1と上位4分の1の境目。顔を測れたフレームが少なく、判定しない場合はnil
+    static func faceBrightnessQuartiles(_ measurements: [SecondStageMeasurement]) -> (lower: Double, upper: Double)? {
+        let brightnesses = measurements.compactMap(faceBrightness).sorted()
+        guard brightnesses.count >= minimumFacesForBrightnessLimit else { return nil }
+        return (quantile(0.25, ofSorted: brightnesses), quantile(0.75, ofSorted: brightnesses))
+    }
+
+    /// 昇順に並んだ値の分位点。隣り合う2つの値の間は直線で補う。valuesは空でないこと
+    static func quantile(_ fraction: Double, ofSorted values: [Double]) -> Double {
+        let position = fraction * Double(values.count - 1)
+        let lowerIndex = Int(position.rounded(.down))
+        let upperIndex = min(lowerIndex + 1, values.count - 1)
+        let weight = position - Double(lowerIndex)
+        // ちょうど値の位置に当たる場合は、計算の誤差が入らないようにその値を返す
+        guard weight > 0 else { return values[lowerIndex] }
+        return values[lowerIndex] * (1 - weight) + values[upperIndex] * weight
+    }
+
+    /// 最も大きく写っている顔の明るさ（0〜255）。区間ベストの候補になりうるフレーム（鮮明さを測れたもの）だけ返す
+    private static func faceBrightness(_ measurement: SecondStageMeasurement) -> Double? {
+        guard faceSharpness(measurement) != nil, let brightness = measurement.face?.meanLuminance,
+              brightness.isFinite else {
+            return nil
+        }
+        return Double(brightness)
     }
 
     /// 最も大きく写っている顔の鮮明さ。顔を測れなかった場合と、値が有限でない場合はnil
