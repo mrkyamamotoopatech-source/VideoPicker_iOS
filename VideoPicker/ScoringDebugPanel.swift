@@ -5,39 +5,6 @@
 
 import SwiftUI
 
-/// 候補値の計算結果
-private enum FrameProbeOutcome {
-    /// 計算できた。顔検出が失敗した場合はその内容を添える（画像全体の値は出す）
-    case computed(OriginalFrameProbe, faceDetectionError: String?)
-    /// 画像を描画できず、計算できなかった
-    case renderFailed
-}
-
-/// 候補値の計算を1件ずつ順に行う。4K画像へのVisionが同時に重なって採点を遅らせないようにする
-private actor FrameProbeRunner {
-    static let shared = FrameProbeRunner()
-
-    /// オリジナル画像で顔を検出し、候補値を求める。順番待ちの間にページがめくられていたらnilを返す
-    func run(_ cgImage: CGImage) -> FrameProbeOutcome? {
-        guard !Task.isCancelled else { return nil }
-        let laplacian = SwiftLaplacianVariance()
-        let faces: [ProbeFaceInput]
-        let faceDetectionError: String?
-        do {
-            faces = try VisionFaceProbe.detectFaces(in: cgImage)
-            faceDetectionError = nil
-        } catch {
-            // 顔検出に失敗しても画像全体の値は出し、失敗したことを表示する
-            faces = []
-            faceDetectionError = String(describing: error)
-        }
-        guard let probe = FrameProbe.probe(cgImage: cgImage, faces: faces, laplacian: laplacian) else {
-            return .renderFailed
-        }
-        return .computed(probe, faceDetectionError: faceDetectionError)
-    }
-}
-
 /// 開発用: フレーム詳細画面に、点数の内訳と採点にかかった時間を表示する。
 /// 表示するかどうかは呼び出し側がDeveloperBuild.isEnabledで決める
 struct ScoringDebugPanel: View {
@@ -49,6 +16,8 @@ struct ScoringDebugPanel: View {
     /// 直近の採点にかかった時間。採点が終わった時点で届く。
     /// ビューモデル全体を監視すると採点中の進捗更新のたびに全ページが再描画されるため、この値だけを受け取る
     @State private var scoringDuration: TimeInterval?
+    /// 直近の二段目の実行結果。二段目が終わった時点で届く
+    @State private var secondStageRun: SecondStageRun?
     /// オリジナル画像で測った候補値の計算結果。計算が終わるまではnil。
     /// 失敗も結果として保持し、「計算中」「顔なし」と区別して表示する（再表示のたびに失敗を繰り返さない）
     @State private var probeOutcome: FrameProbeOutcome?
@@ -61,6 +30,7 @@ struct ScoringDebugPanel: View {
     private static let copiedFeedbackDuration: Duration = .seconds(1.5)
     private static let frameSectionTitle = "フレーム"
     private static let probeSectionTitle = "オリジナル解像度での候補値（採点には未使用）"
+    private static let secondStageSectionTitle = "二段目（測定のみ、採点には未使用）"
     private static let runSectionTitle = "採点全体"
 
     var body: some View {
@@ -70,6 +40,7 @@ struct ScoringDebugPanel: View {
                     copyButton
                     section(title: Self.frameSectionTitle, lines: frameLines)
                     section(title: Self.probeSectionTitle, lines: probeLines)
+                    section(title: Self.secondStageSectionTitle, lines: secondStageLines)
                     section(title: Self.runSectionTitle, lines: runLines)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -83,6 +54,7 @@ struct ScoringDebugPanel: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
         .onReceive(scoringViewModel.$scoringDuration) { scoringDuration = $0 }
+        .onReceive(scoringViewModel.$secondStageRun) { secondStageRun = $0 }
         // オリジナル画像が届いたら1回だけ計算する（ページを再表示しても計算し直さない）
         .task(id: originalImage != nil) {
             guard probeOutcome == nil, let cgImage = originalImage?.cgImage,
@@ -149,9 +121,16 @@ struct ScoringDebugPanel: View {
                 face.saturatedRatio * 100,
                 face.meanLuminance
             ),
-            "顔の撮影品質（Vision） \(qualityText)",
-            "※ 表示画像は採点したフレームから最大0.1秒ずれることがある"
+            "顔の撮影品質（Vision） \(qualityText)"
         ]
+    }
+
+    /// 二段目がこのフレームを測った結果。上の候補値と同じフレームを同じ方法で測るので、値は一致する想定
+    private var secondStageLines: [String] {
+        guard let measurement = frame.secondStage else {
+            return ["未測定（二段目が終わる前に開いた画面では、終わった後も出ない。一覧から開き直す。風景モードは対象外）"]
+        }
+        return [SecondStageSummary.text(for: measurement)]
     }
 
     /// パネルの内容をまとめてクリップボードに入れる（スクリーンショットに収まらないため）
@@ -184,6 +163,7 @@ struct ScoringDebugPanel: View {
         let sections = [
             (Self.frameSectionTitle, frameLines),
             (Self.probeSectionTitle, probeLines),
+            (Self.secondStageSectionTitle, secondStageLines),
             (Self.runSectionTitle, runLines)
         ]
         let body = sections.map { title, lines in
@@ -227,7 +207,9 @@ struct ScoringDebugPanel: View {
     private var runLines: [String] {
         let durationLine = scoringDuration.map { String(format: "採点時間 %.1f秒", $0) }
             ?? "採点時間 未確定（採点中、または中断）"
-        return [durationLine]
+        let secondStageLine = secondStageRun.map { "二段目 " + VideoScoringViewModel.secondStageDurationText($0) }
+            ?? "二段目 未実行（実行中、中断、または対象外）"
+        return [durationLine, secondStageLine]
     }
 
     private static func unit(_ value: Double) -> String {

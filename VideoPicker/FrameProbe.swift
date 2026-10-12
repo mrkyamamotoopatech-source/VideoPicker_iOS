@@ -39,6 +39,9 @@ struct OriginalFrameProbe: Equatable, Sendable {
     let wholeSharpness: Float
     /// 検出された顔の数
     let detectedFaceCount: Int
+    /// 検出されたすべての顔の高さ（画像の高さに対する割合）。大きい順。
+    /// 主役の顔か、奥に小さく写った別の人の顔かを見分ける材料にする
+    let faceHeightRatios: [Double]
     /// 顔がない場合と、検出はされたが測定できなかった場合（detectedFaceCountが1以上）はnil
     let face: Face?
 }
@@ -126,6 +129,7 @@ enum FrameProbe {
             saturatedRatio: saturatedRatio(rgba: color.pixels),
             wholeSharpness: laplacian.variance(gray: gray.pixels, width: gray.width, height: gray.height),
             detectedFaceCount: faces.count,
+            faceHeightRatios: faces.map { Double($0.boundingBox.height) }.sorted(by: >),
             face: largestFace.flatMap { faceProbe(of: $0, in: cgImage, laplacian: laplacian) }
         )
     }
