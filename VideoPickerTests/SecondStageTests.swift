@@ -14,40 +14,12 @@ private func time(_ seconds: Double) -> CMTime {
     CMTime(seconds: seconds, preferredTimescale: 600)
 }
 
-/// テスト用の測定結果。顔の数と、最大の顔の高さ・鮮明さだけを変える
 private func measurement(faceCount: Int, faceHeight: CGFloat = 100, sharpness: Float = 10) -> SecondStageMeasurement {
-    let face = OriginalFrameProbe.Face(
-        boundingBox: CGRect(x: 0, y: 0, width: 0.1, height: 0.1),
-        pixelSize: CGSize(width: 80, height: faceHeight),
-        sharpness: sharpness,
-        sizeNormalizedSharpness: sharpness,
-        overexposedRatio: 0,
-        saturatedRatio: 0,
-        meanLuminance: 100,
-        captureQuality: nil
-    )
-    let probe = OriginalFrameProbe(
-        pixelSize: CGSize(width: 3840, height: 2160),
-        saturatedRatio: 0,
-        wholeSharpness: 500,
-        detectedFaceCount: faceCount,
-        faceHeightRatios: faceCount > 0 ? [0.1] + [Double](repeating: 0.02, count: faceCount - 1) : [],
-        face: faceCount > 0 ? face : nil
-    )
-    return .probed(.computed(probe, faceDetectionError: nil))
+    SecondStageFixtures.measurement(faceCount: faceCount, faceHeight: faceHeight, sharpness: sharpness)
 }
 
-/// 顔を測れなかった結果。検出の失敗（errorあり）と、検出はできたが測れなかった場合（detectedFaceCountが1以上）
 private func unmeasured(detectedFaceCount: Int, faceDetectionError: String?) -> SecondStageMeasurement {
-    let probe = OriginalFrameProbe(
-        pixelSize: CGSize(width: 100, height: 100),
-        saturatedRatio: 0,
-        wholeSharpness: 0,
-        detectedFaceCount: detectedFaceCount,
-        faceHeightRatios: [Double](repeating: 0.05, count: detectedFaceCount),
-        face: nil
-    )
-    return .probed(.computed(probe, faceDetectionError: faceDetectionError))
+    SecondStageFixtures.unmeasured(detectedFaceCount: detectedFaceCount, faceDetectionError: faceDetectionError)
 }
 
 struct SecondStageRunnerTests {
@@ -153,6 +125,21 @@ struct ScoredFrameSecondStageTests {
         #expect(measured.score == 94)
         #expect(measured.isSegmentBest)
         #expect(measured.secondStage == .probed(.renderFailed))
+    }
+
+    @Test func applyingGradeReplacesOnlyScoreAndFlag() {
+        let frame = ScoredFrame(image: UIImage(), time: time(1), score: 94)
+            .withSegmentBest(true)
+            .withSecondStage(.probed(.renderFailed))
+        let grade = SecondStageGrade(score: 70, isSegmentBest: false, segmentIndex: 0, faceRank: 3)
+
+        let graded = frame.withSecondStageGrade(grade)
+
+        #expect(graded.id == frame.id)
+        #expect(graded.time == frame.time)
+        #expect(graded.secondStage == .probed(.renderFailed))
+        #expect(graded.score == 70)
+        #expect(!graded.isSegmentBest)
     }
 }
 
