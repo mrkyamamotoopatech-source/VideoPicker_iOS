@@ -318,9 +318,9 @@ final class VideoScoringViewModel: ObservableObject {
                 if currentBatch.count >= batchSize {
                     totalFramesProcessed += currentBatch.count
                     
-                    let (processedBatch, skipInfo) = await processBatchWithEarlySkip(
-                        currentBatch, 
-                        topFrames: &topFrames, 
+                    let skipStrategy = await processBatchWithEarlySkip(
+                        currentBatch,
+                        topFrames: &topFrames,
                         maxKeep: maxKeepFrames,
                         lowScoreStreak: lowScoreStreak,
                         fastPersonSkipCount: &fastPersonSkipCount
@@ -328,8 +328,8 @@ final class VideoScoringViewModel: ObservableObject {
                     
                     // スキップ戦略の更新とログ
                     let oldSkip = adaptiveFrameSkip
-                    lowScoreStreak = skipInfo.lowScoreStreak
-                    adaptiveFrameSkip = skipInfo.adaptiveFrameSkip
+                    lowScoreStreak = skipStrategy.lowScoreStreak
+                    adaptiveFrameSkip = skipStrategy.frameInterval
                     
                     if oldSkip != adaptiveFrameSkip {
                         debugLog("⚡ [フレームスキップ変更] \(oldSkip) → \(adaptiveFrameSkip) (低スコア連続: \(lowScoreStreak))")
@@ -340,12 +340,18 @@ final class VideoScoringViewModel: ObservableObject {
                 }
             }
             
+            // 中止された採点の結果で、やり直した新しい採点の一覧を書き換えない
+            guard !Task.isCancelled else {
+                reader.cancelReading()
+                return
+            }
+            
             // 残りのバッチを処理
             if !currentBatch.isEmpty {
                 totalFramesProcessed += currentBatch.count
-                let (_, _) = await processBatchWithEarlySkip(
-                    currentBatch, 
-                    topFrames: &topFrames, 
+                _ = await processBatchWithEarlySkip(
+                    currentBatch,
+                    topFrames: &topFrames,
                     maxKeep: maxKeepFrames,
                     lowScoreStreak: lowScoreStreak,
                     fastPersonSkipCount: &fastPersonSkipCount
@@ -374,6 +380,8 @@ final class VideoScoringViewModel: ObservableObject {
                 logPersonDetectionSummary(context: "フレーム採点")
             }
             
+            guard !Task.isCancelled else { return }
+            
             // 最終結果の確認と補完（リアルタイム更新で既に設定されているものを保持）
             await MainActor.run {
                 // リアルタイム更新で蓄積されたscoredFramesに、まだ含まれていないtopFramesの要素を追加
@@ -381,29 +389,19 @@ final class VideoScoringViewModel: ObservableObject {
                 let existingTimes = Set(self.scoredFrames.map { $0.time })
                 
                 for frame in topFrames {
-                    if frame.score >= 60 && !existingTimes.contains(frame.time) {
+                    if frame.score >= Self.minimumListedScore && !existingTimes.contains(frame.time) {
                         allFrames.append(frame)
                     }
                 }
                 
-                // 時間順でソートして最終結果を設定
-                let sortedFrames = allFrames.sorted { CMTimeCompare($0.time, $1.time) < 0 }
-                
-                // 最終的に区間ベストフラグを設定
-                debugLog("🔧 [最終処理] 区間ベストフラグを設定中: \(sortedFrames.count)枚")
-                let maxKeepFrames = 200 // 明示的に200枚制限
-                self.scoredFrames = self.selectTimeBalancedFrames(sortedFrames, maxCount: min(maxKeepFrames, sortedFrames.count))
+                // 最終的に区間ベストフラグを設定（上限以内の枚数でも付ける）
+                debugLog("🔧 [最終処理] 区間ベストフラグを設定中: \(allFrames.count)枚")
+                self.scoredFrames = FrameSelection.timeBalanced(allFrames, maxCount: maxKeepFrames, marksSegmentBest: true)
                 
                 // デバッグ: 星がついたフレーム数をカウント
                 let starredCount = self.scoredFrames.filter { $0.isSegmentBest }.count
                 debugLog("⭐ [最終結果] 星付きフレーム数: \(starredCount)枚")
                 
-                // 最低限1つは表示
-                if self.scoredFrames.isEmpty && !topFrames.isEmpty {
-                    let bestFrame = topFrames.max { $0.score < $1.score }!.withSegmentBest(true)
-                    self.scoredFrames.append(bestFrame)
-                }
-
                 developerLog("  \(Self.scoreSummaryText(self.scoredFrames.map(\.score)))")
             }
 
@@ -413,7 +411,7 @@ final class VideoScoringViewModel: ObservableObject {
     }
     
     /// 採点結果の点数の集計。実測ログで、設定や実装を変える前後の点数を見比べるために使う。
-    /// 同じ動画・同じ設定でも一覧に残るフレームが実行ごとに少し変わるので、完全には一致しない
+    /// 同じ動画・同じ設定なら、毎回同じ値になる想定（結果を時刻順に取り込んでいるため）
     nonisolated static func scoreSummaryText(_ scores: [Int]) -> String {
         guard let minimum = scores.min(), let maximum = scores.max() else {
             return "点数: 0件"
@@ -423,134 +421,22 @@ final class VideoScoringViewModel: ObservableObject {
         return String(format: "点数: %d件 合計 %d 平均 %.1f 最小 %d 最大 %d", scores.count, total, average, minimum, maximum)
     }
 
-    // 早期スキップ戦略情報
-    private struct SkipStrategyInfo {
-        let lowScoreStreak: Int
-        let adaptiveFrameSkip: Int
-    }
-    
-    /// 時間軸バランスを考慮したフレーム選択
-    private func selectTimeBalancedFrames(_ frames: [ScoredFrame], maxCount: Int) -> [ScoredFrame] {
-        guard frames.count > maxCount else { return frames }
-        
-        // 動画の開始時間と終了時間を取得
-        guard let firstTime = frames.first?.time.seconds,
-              let lastTime = frames.last?.time.seconds else {
-            // フォールバック: 単純に高スコア順で選択
-            return Array(frames.sorted { $0.score > $1.score }.prefix(maxCount))
-        }
-        
-        let totalDuration = lastTime - firstTime
-        let segmentCount = min(10, maxCount / 10) // 最大10区間、最低各区間10枚
-        let segmentDuration = totalDuration / Double(segmentCount)
-        let framesPerSegment = maxCount / segmentCount
-        let extraFrames = maxCount % segmentCount
-        
-        var result: [ScoredFrame] = []
-        
-        debugLog("🎯 [時間軸バランス選択] 総フレーム数: \(frames.count) → \(maxCount)枚に制限")
-        debugLog("   区間数: \(segmentCount), 区間あたり: \(framesPerSegment)枚")
-        
-        for i in 0..<segmentCount {
-            let segmentStart = firstTime + Double(i) * segmentDuration
-            let segmentEnd = firstTime + Double(i + 1) * segmentDuration
-            
-            // 各区間のフレームを抽出
-            let segmentFrames = frames.filter { frame in
-                let frameTime = frame.time.seconds
-                return frameTime >= segmentStart && frameTime < segmentEnd
-            }
-            
-            // 区間内で高スコア順にソート
-            let sortedSegmentFrames = segmentFrames.sorted { $0.score > $1.score }
-            
-            // 各区間から指定枚数を選択（最後の区間は余剰分も追加）
-            let countForThisSegment = framesPerSegment + (i < extraFrames ? 1 : 0)
-            let selectedFromSegment = Array(sortedSegmentFrames.prefix(countForThisSegment))
-            
-            // 区間内の最高得点フレームにフラグを設定
-            if let bestFrame = selectedFromSegment.first {
-                let bestFrameWithFlag = bestFrame.withSegmentBest(true)
-                result.append(bestFrameWithFlag)
-                result.append(contentsOf: selectedFromSegment.dropFirst())
-                
-                debugLog("   ⭐ 区間\(i+1)のベスト: \(bestFrame.score)点 (\(formatTimestamp(bestFrame.time))) - isSegmentBest=\(bestFrameWithFlag.isSegmentBest)")
-            } else {
-                result.append(contentsOf: selectedFromSegment)
-            }
-            
-            if !selectedFromSegment.isEmpty {
-                let segmentMinutes = Int(segmentStart / 60)
-                let segmentSeconds = Int(segmentStart.truncatingRemainder(dividingBy: 60))
-                debugLog("   区間\(i+1) (\(segmentMinutes):\(String(format: "%02d", segmentSeconds))~): \(selectedFromSegment.count)枚選択 (最高\(selectedFromSegment.first?.score ?? 0)点)")
-            }
-        }
-        
-        // 時間順でソートして返却
-        let finalResult = result.sorted { CMTimeCompare($0.time, $1.time) < 0 }
-        
-        debugLog("📊 [選択完了] 最終的に\(finalResult.count)枚を時間軸バランスで選択")
-        return finalResult
-    }
-    
-    /// 時間軸バランスを考慮したフレーム選択（区間ベストフラグなし版）
-    private func selectTimeBalancedFramesWithoutFlag(_ frames: [ScoredFrame], maxCount: Int) -> [ScoredFrame] {
-        guard frames.count > maxCount else { return frames }
-        
-        // 動画の開始時間と終了時間を取得
-        guard let firstTime = frames.first?.time.seconds,
-              let lastTime = frames.last?.time.seconds else {
-            // フォールバック: 単純に高スコア順で選択
-            return Array(frames.sorted { $0.score > $1.score }.prefix(maxCount))
-        }
-        
-        let totalDuration = lastTime - firstTime
-        let segmentCount = min(10, maxCount / 10) // 最大10区間、最低各区間10枚
-        let segmentDuration = totalDuration / Double(segmentCount)
-        let framesPerSegment = maxCount / segmentCount
-        let extraFrames = maxCount % segmentCount
-        
-        var result: [ScoredFrame] = []
-        
-        for i in 0..<segmentCount {
-            let segmentStart = firstTime + Double(i) * segmentDuration
-            let segmentEnd = firstTime + Double(i + 1) * segmentDuration
-            
-            // 各区間のフレームを抽出
-            let segmentFrames = frames.filter { frame in
-                let frameTime = frame.time.seconds
-                return frameTime >= segmentStart && frameTime < segmentEnd
-            }
-            
-            // 区間内で高スコア順にソート
-            let sortedSegmentFrames = segmentFrames.sorted { $0.score > $1.score }
-            
-            // 各区間から指定枚数を選択（フラグ設定なし）
-            let countForThisSegment = framesPerSegment + (i < extraFrames ? 1 : 0)
-            let selectedFromSegment = Array(sortedSegmentFrames.prefix(countForThisSegment))
-            
-            result.append(contentsOf: selectedFromSegment)
-        }
-        
-        // 時間順でソートして返却
-        return result.sorted { CMTimeCompare($0.time, $1.time) < 0 }
-    }
-    
+    /// 一覧に残す点数の下限
+    private static let minimumListedScore = 60
+
+    /// バッチ内のフレームを並列に採点し、候補（topFrames）と一覧（scoredFrames）に反映する。
+    /// 次のバッチの間引き方を返す
     private func processBatchWithEarlySkip(
-        _ batch: [(UIImage, CMTime)], 
-        topFrames: inout [ScoredFrame], 
+        _ batch: [(UIImage, CMTime)],
+        topFrames: inout [ScoredFrame],
         maxKeep: Int,
         lowScoreStreak: Int,
         fastPersonSkipCount: inout Int
-    ) async -> (processedFrames: [ScoredFrame], skipInfo: SkipStrategyInfo) {
-        var currentLowScoreStreak = lowScoreStreak
-        var newAdaptiveFrameSkip = 1
-        var processedFrames: [ScoredFrame] = []
-        
+    ) async -> FrameSkipStrategy {
         // MainActorプロパティを先にキャプチャ
         let currentScoringMode = scoringMode
-        
-        var localFastPersonSkipCount = 0
+        var results: [(frame: ScoredFrame, isFastSkip: Bool)] = []
+        results.reserveCapacity(batch.count)
         
         await withTaskGroup(of: (frame: ScoredFrame?, isFastSkip: Bool).self) { group in
             // バッチ内の各フレームを並列処理
@@ -580,80 +466,34 @@ final class VideoScoringViewModel: ObservableObject {
                 }
             }
             
-            // 結果を収集してリアルタイムで表示
             for await result in group {
                 if let frame = result.frame {
-                    processedFrames.append(frame)
-                    
-                    // 高速スキップカウンターを更新
-                    if result.isFastSkip {
-                        localFastPersonSkipCount += 1
-                    }
-                    
-                    // 早期スキップ戦略: スコアに基づくフレーム間隔調整
-                    if frame.score < 70 {
-                        currentLowScoreStreak += 1
-                        // 連続3回低スコアの場合は0.5秒スキップ（30fps想定で15フレーム）
-                        if currentLowScoreStreak >= 3 && newAdaptiveFrameSkip == 1 {
-                            let timestamp = CMTimeGetSeconds(frame.time)
-                            debugLog("🐌 [低スコア検出] \(String(format: "%.2f", timestamp))秒 - 連続\(currentLowScoreStreak)回低スコア → フレームスキップ15")
-                            newAdaptiveFrameSkip = 15
-                        }
-                    } else {
-                        if currentLowScoreStreak > 0 && newAdaptiveFrameSkip > 1 {
-                            let timestamp = CMTimeGetSeconds(frame.time)
-                            debugLog("🚀 [高スコア復帰] \(String(format: "%.2f", timestamp))秒 - スコア\(frame.score) → 全フレーム処理再開")
-                        }
-                        currentLowScoreStreak = 0
-                        newAdaptiveFrameSkip = 1 // 高スコア時は全フレーム処理
-                    }
-                    
-                    // 60点以上のフレームのみ保持
-                    if frame.score >= 60 {
-                        topFrames.append(frame)
-                        
-                        // リアルタイムでUIを更新（区間ベストフラグはなし）
-                        await MainActor.run {
-                            // 既存のscoredFramesに新しいフレームを追加
-                            var currentFrames = self.scoredFrames
-                            // フラグを無効化したフレームを追加
-                            var frameWithoutFlag = frame
-                            frameWithoutFlag.isSegmentBest = false
-                            currentFrames.append(frameWithoutFlag)
-                            
-                            // 時間の昇順でソート
-                            let sortedFrames = currentFrames.sorted { CMTimeCompare($0.time, $1.time) < 0 }
-                            
-                            // フレーム数を制限（区間ベストフラグは設定しない）
-                            if sortedFrames.count > maxKeep {
-                                // 時間軸バランスを保った選択（フラグなし版）
-                                self.scoredFrames = self.selectTimeBalancedFramesWithoutFlag(sortedFrames, maxCount: maxKeep)
-                            } else {
-                                self.scoredFrames = sortedFrames
-                            }
-                        }
-                    }
-                    
-                    // topFramesも同様にメモリ制限を適用（念のため）
-                    if topFrames.count > maxKeep * 2 { // scoredFramesより多めに保持
-                        // 高スコアのフレームを優先的に保持
-                        topFrames.sort { $0.score > $1.score }
-                        topFrames = Array(topFrames.prefix(maxKeep * 2))
-                    }
+                    results.append((frame: frame, isFastSkip: result.isFastSkip))
                 }
             }
         }
         
-        // グローバルカウンターに追加
-        fastPersonSkipCount += localFastPersonSkipCount
+        // 中止された採点の結果で、やり直した新しい採点の一覧を書き換えない
+        guard !Task.isCancelled else {
+            return FrameSkipStrategy(lowScoreStreak: lowScoreStreak, frameInterval: 1)
+        }
         
-        return (
-            processedFrames: processedFrames,
-            skipInfo: SkipStrategyInfo(
-                lowScoreStreak: currentLowScoreStreak,
-                adaptiveFrameSkip: newAdaptiveFrameSkip
-            )
+        // 並列処理の完了順は実行ごとに変わる。時刻順に並べ直してから反映し、同じ動画なら毎回同じ結果にする
+        let batchFrames = results.map(\.frame).sorted { CMTimeCompare($0.time, $1.time) < 0 }
+        fastPersonSkipCount += results.filter(\.isFastSkip).count
+        let skipStrategy = FrameSkipStrategy.next(
+            lowScoreStreak: lowScoreStreak,
+            scoresInTimeOrder: batchFrames.map(\.score)
         )
+        
+        let listedFrames = batchFrames.filter { $0.score >= Self.minimumListedScore }
+        guard !listedFrames.isEmpty else { return skipStrategy }
+        
+        // 候補は一覧より多めに保持する（最終処理で一覧に足す）
+        topFrames = FrameSelection.topScoring(topFrames + listedFrames, maxCount: maxKeep * 2)
+        // 採点中の一覧はバッチごとに1回だけ更新する（区間ベストフラグは最終処理で付ける）
+        scoredFrames = FrameSelection.timeBalanced(scoredFrames + listedFrames, maxCount: maxKeep, marksSegmentBest: false)
+        return skipStrategy
     }
     
     private nonisolated func pixelBufferToUIImage(_ pixelBuffer: CVPixelBuffer, transform: CGAffineTransform) -> UIImage? {
