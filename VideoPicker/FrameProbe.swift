@@ -34,10 +34,10 @@ struct OriginalFrameProbe: Equatable, Sendable {
 
     /// オリジナル画像の大きさ（ピクセル）
     let pixelSize: CGSize
-    /// RGBのいずれかが飽和している画素の割合。色付きの照明による白飛びも数える
-    let saturatedRatio: Double
-    /// 画像全体のラプラシアン分散
-    let wholeSharpness: Float
+    /// RGBのいずれかが飽和している画素の割合。色付きの照明による白飛びも数える。顔だけを測った場合はnil
+    let saturatedRatio: Double?
+    /// 画像全体のラプラシアン分散。顔だけを測った場合はnil
+    let wholeSharpness: Float?
     /// 検出された顔の数
     let detectedFaceCount: Int
     /// 検出されたすべての顔の高さ（画像の高さに対する割合）。大きい順。
@@ -45,6 +45,15 @@ struct OriginalFrameProbe: Equatable, Sendable {
     let faceHeightRatios: [Double]
     /// 顔がない場合と、検出はされたが測定できなかった場合（detectedFaceCountが1以上）はnil
     let face: Face?
+}
+
+/// 何を測るか
+enum FrameProbeScope: Sendable {
+    /// 画像全体の値と顔の値（開発用の詳細表示）
+    case full
+    /// 顔の値だけ（二段目の採点。画像全体の値は使わないので、その分の描画を省く）。
+    /// 画像全体を描画しないので、全体の描画の失敗（renderFailed）は見つけない
+    case faceOnly
 }
 
 /// 候補値の計算に渡す、検出済みの顔
@@ -112,26 +121,47 @@ enum FrameProbe {
         return Float(gray.reduce(0.0) { $0 + Double($1) } / Double(gray.count))
     }
 
-    /// 画像と検出済みの顔から候補値を求める。画像を描画できない場合はnilを返す
+    /// 画像と検出済みの顔から候補値を求める。画像全体を測る場合に、画像を描画できなければnilを返す。
+    /// 顔の値は画像全体の描画に頼らないので、何を測るかによって変わらない
     static func probe(
         cgImage: CGImage,
         faces: [ProbeFaceInput],
-        laplacian: LaplacianVarianceComputing
+        laplacian: LaplacianVarianceComputing,
+        scope: FrameProbeScope = .full
     ) -> OriginalFrameProbe? {
-        guard let color = bitmap(of: cgImage, isGray: false),
-              let gray = bitmap(of: cgImage, isGray: true) else {
-            return nil
+        let whole: (saturatedRatio: Double, sharpness: Float)?
+        switch scope {
+        case .full:
+            guard let values = wholeImageValues(of: cgImage, laplacian: laplacian) else { return nil }
+            whole = values
+        case .faceOnly:
+            whole = nil
         }
         let largestFace = faces.max { lhs, rhs in
             lhs.boundingBox.width * lhs.boundingBox.height < rhs.boundingBox.width * rhs.boundingBox.height
         }
         return OriginalFrameProbe(
             pixelSize: CGSize(width: cgImage.width, height: cgImage.height),
-            saturatedRatio: saturatedRatio(rgba: color.pixels),
-            wholeSharpness: laplacian.variance(gray: gray.pixels, width: gray.width, height: gray.height),
+            saturatedRatio: whole?.saturatedRatio,
+            wholeSharpness: whole?.sharpness,
             detectedFaceCount: faces.count,
             faceHeightRatios: faces.map { Double($0.boundingBox.height) }.sorted(by: >),
             face: largestFace.flatMap { faceProbe(of: $0, in: cgImage, laplacian: laplacian) }
+        )
+    }
+
+    /// 画像全体の色の飽和と鮮明さ。画像を描画できない場合はnil
+    private static func wholeImageValues(
+        of cgImage: CGImage,
+        laplacian: LaplacianVarianceComputing
+    ) -> (saturatedRatio: Double, sharpness: Float)? {
+        guard let color = bitmap(of: cgImage, isGray: false),
+              let gray = bitmap(of: cgImage, isGray: true) else {
+            return nil
+        }
+        return (
+            saturatedRatio(rgba: color.pixels),
+            laplacian.variance(gray: gray.pixels, width: gray.width, height: gray.height)
         )
     }
 

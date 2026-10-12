@@ -10,6 +10,24 @@ import UIKit
 
 private struct ImageLoadingError: Error {}
 
+/// 進捗として渡された枚数の記録
+private actor ProgressRecorder {
+    private(set) var counts: [Int] = []
+
+    func record(_ count: Int) {
+        counts.append(count)
+    }
+}
+
+/// 取り出しを要求された時刻の記録（別のタスクから呼ばれるのでactorにする）
+private actor LoadRecorder {
+    private(set) var seconds: [Double] = []
+
+    func record(_ time: CMTime) {
+        seconds.append(time.seconds)
+    }
+}
+
 private func time(_ seconds: Double) -> CMTime {
     CMTime(seconds: seconds, preferredTimescale: 600)
 }
@@ -26,18 +44,19 @@ struct SecondStageRunnerTests {
 
     @Test func measuresEveryFrameInTheGivenOrder() async throws {
         let image = try #require(TestImages.flat().cgImage)
-        var loadedSeconds: [Double] = []
+        let recorder = LoadRecorder()
 
         let run = await SecondStageRunner.run(
             times: [time(1), time(2), time(3)],
             loadImage: { requested in
-                loadedSeconds.append(requested.seconds)
+                await recorder.record(requested)
                 return image
             },
             measure: { _ in .renderFailed }
         )
 
-        #expect(loadedSeconds == [1, 2, 3])
+        #expect(await recorder.seconds == [1, 2, 3])
+        #expect(run?.isStoppedEarly == false)
         #expect(run?.measurements == [.probed(.renderFailed), .probed(.renderFailed), .probed(.renderFailed)])
     }
 
@@ -81,13 +100,75 @@ struct SecondStageRunnerTests {
         #expect(run == nil)
     }
 
+    @Test func stopsEarlyAndFillsTheRestAsNotMeasured() async throws {
+        let image = try #require(TestImages.flat().cgImage)
+        let recorder = LoadRecorder()
+
+        // 2枚測ったら打ち切る
+        let run = try #require(
+            await SecondStageRunner.run(
+                times: (1...6).map { time(Double($0)) },
+                loadImage: { requested in
+                    await recorder.record(requested)
+                    return image
+                },
+                measure: { _ in .renderFailed },
+                shouldStop: { $0.count >= 2 }
+            )
+        )
+
+        #expect(run.isStoppedEarly)
+        #expect(run.measurements.count == 6)
+        #expect(run.measurements.prefix(2) == [.probed(.renderFailed), .probed(.renderFailed)])
+        #expect(run.measurements.suffix(4).allSatisfy { $0 == .notMeasured })
+        // 先読みは1枚だけなので、取り出しを要求するのは3枚目まで
+        #expect(await recorder.seconds.count <= 3)
+    }
+
+    @Test func reportsProgressAfterEachFrame() async throws {
+        let image = try #require(TestImages.flat().cgImage)
+        let recorder = ProgressRecorder()
+
+        _ = await SecondStageRunner.run(
+            times: [time(1), time(2), time(3)],
+            loadImage: { requested in
+                if requested.seconds == 2 { throw ImageLoadingError() }
+                return image
+            },
+            measure: { _ in .renderFailed },
+            onProgress: { await recorder.record($0) }
+        )
+
+        // 画像を取り出せなかったフレームも、終えた枚数に数える
+        #expect(await recorder.counts == [1, 2, 3])
+    }
+
+    @Test func doesNotStopAfterTheLastFrame() async throws {
+        let image = try #require(TestImages.flat().cgImage)
+
+        let run = try #require(
+            await SecondStageRunner.run(
+                times: [time(1), time(2)],
+                loadImage: { _ in image },
+                measure: { _ in .renderFailed },
+                shouldStop: { $0.count >= 2 }
+            )
+        )
+
+        // 最後の1枚まで測り終えていれば、打ち切りにはしない
+        #expect(!run.isStoppedEarly)
+        #expect(run.measurements.count == 2)
+    }
+
     @Test func returnsEmptyRunForNoFrames() async throws {
         let image = try #require(TestImages.flat().cgImage)
 
         let run = await SecondStageRunner.run(times: [], loadImage: { _ in image }, measure: { _ in .renderFailed })
 
         #expect(run?.measurements.isEmpty == true)
-        #expect(run?.totalDuration == 0)
+        #expect(run?.imageLoadingDuration == 0)
+        #expect(run?.measuringDuration == 0)
+        #expect(run?.isStoppedEarly == false)
     }
 }
 
@@ -97,6 +178,14 @@ struct SecondStageMeasurementTests {
         #expect(measurement(faceCount: 1).face != nil)
         #expect(measurement(faceCount: 0).face == nil)
         #expect(SecondStageMeasurement.imageUnavailable("x").face == nil)
+    }
+
+    @Test func notMeasuredFrameHasNoFaceInformation() {
+        let measurement = SecondStageMeasurement.notMeasured
+
+        #expect(measurement.face == nil)
+        #expect(!measurement.hasNoFace)
+        #expect(measurement.detectedFaceCount == nil)
     }
 
     @Test func noFaceMeansDetectionSucceededWithZeroFaces() {
@@ -188,6 +277,31 @@ struct SecondStageSummaryTests {
         #expect(SecondStageSummary.lines(measurements) == ["対象 3件: 顔あり 0 / 顔なし 0 / 測定できず 3"])
     }
 
+    @Test func countsFramesSkippedByEarlyStopSeparately() {
+        let measurements: [SecondStageMeasurement] = [
+            measurement(faceCount: 0),
+            measurement(faceCount: 0),
+            .notMeasured,
+            .notMeasured,
+            .notMeasured
+        ]
+
+        #expect(SecondStageSummary.lines(measurements) == ["対象 5件: 顔あり 0 / 顔なし 2 / 測定できず 0 / 打ち切りで未測定 3"])
+        #expect(SecondStageSummary.text(for: .notMeasured) == "未測定（結果が変わらないと確定して打ち切り）")
+    }
+
+    @Test func describesDurationWithOverlap() {
+        let run = SecondStageRun(
+            measurements: [],
+            imageLoadingDuration: 26.4,
+            measuringDuration: 12.8,
+            elapsedDuration: 27.04,
+            isStoppedEarly: false
+        )
+
+        #expect(SecondStageSummary.durationText(run) == "27.0秒（重ねて実行。画像の取り出しの合計 26.4秒、測定の合計 12.8秒）")
+    }
+
     @Test func describesUnmeasuredFaces() {
         #expect(SecondStageSummary.text(for: unmeasured(detectedFaceCount: 0, faceDetectionError: "error"))
             == "顔の検出に失敗（error）")
@@ -218,6 +332,87 @@ struct SecondStageSummaryTests {
             isFaceTooBright: true
         )
         #expect(SecondStageSummary.gradeText(firstStageScore: 94, grade: tooBright) == "一段目94 → 70 区間10 顔が明るすぎ")
+    }
+
+    private func run(_ measurements: [SecondStageMeasurement], isStoppedEarly: Bool = false) -> SecondStageRun {
+        SecondStageRun(
+            measurements: measurements,
+            imageLoadingDuration: 2,
+            measuringDuration: 4,
+            elapsedDuration: 5,
+            isStoppedEarly: isStoppedEarly
+        )
+    }
+
+    private func frames(scores: [Int]) -> [ScoredFrame] {
+        scores.enumerated().map { index, score in
+            ScoredFrame(image: UIImage(), time: time(Double(index + 1)), score: score)
+        }
+    }
+
+    private let probeTimings = FrameProbeTimings(faceDetection: 1.5, measuring: 2.5)
+
+    @Test func logOfAppliedRunListsTimingsSummaryAndRegradedFrames() {
+        let measurements = [measurement(faceCount: 1, sharpness: 30), measurement(faceCount: 0)]
+        let frames = frames(scores: [94, 96])
+        let grades = [
+            SecondStageGrade(score: 100, isSegmentBest: true, segmentIndex: 0, faceRank: 1),
+            SecondStageGrade(score: 60, isSegmentBest: false, segmentIndex: 0, faceRank: nil)
+        ]
+
+        let lines = SecondStageSummary.logLines(
+            run: run(measurements),
+            frames: frames,
+            grades: grades,
+            probeTimings: probeTimings
+        )
+
+        // 見出し3行、集計6行、かたまり4行、反映2行、フレーム2行
+        #expect(lines.count == 17)
+        #expect(lines[0] == "🔬 [二段目]")
+        #expect(lines[1] == "  時間: 5.0秒（重ねて実行。画像の取り出しの合計 2.0秒、測定の合計 4.0秒）")
+        #expect(lines[2] == "  測定の内訳: 顔の検出 1.5秒、鮮明さなどの計算 2.5秒")
+        #expect(lines[3] == "  対象 2件: 顔あり 1 / 顔なし 1 / 測定できず 0")
+        #expect(lines[9].hasPrefix("  かたまり（"))
+        #expect(lines[13] == "  顔の明るさの境目: 判定なし（顔を測れたフレームが少ない） 超えたフレーム 0枚（区間ベストの候補から外す）")
+        #expect(lines[14] == "  反映: あり 区間ベスト 1枚 点数: 2件 合計 160 平均 80.0 最小 60 最大 100")
+        let firstFrameLine = "  \(frames[0].timeLabel) 一段目94 → 100 区間1 顔1位 ★ | "
+            + SecondStageSummary.text(for: measurements[0])
+        #expect(lines[15] == firstFrameLine)
+        #expect(lines[16] == "  \(frames[1].timeLabel) 一段目96 → 60 区間1 顔を測れず | 顔なし")
+    }
+
+    @Test func logOfUnappliedRunKeepsFirstStageScores() {
+        let measurements = [measurement(faceCount: 0), measurement(faceCount: 0)]
+        let frames = frames(scores: [94, 96])
+
+        let lines = SecondStageSummary.logLines(
+            run: run(measurements),
+            frames: frames,
+            grades: nil,
+            probeTimings: probeTimings
+        )
+
+        // 見出し3行、集計1行、かたまり4行、反映1行、フレーム2行
+        #expect(lines.count == 11)
+        #expect(lines[8] == "  反映: なし（顔を測れたフレームが過半数に届かないため、一段目の結果のまま）")
+        #expect(lines[9] == "  \(frames[0].timeLabel) 一段目94 | 顔なし")
+        #expect(lines[10] == "  \(frames[1].timeLabel) 一段目96 | 顔なし")
+    }
+
+    @Test func logOfRunStoppedEarlyShowsSkippedFrames() {
+        let measurements: [SecondStageMeasurement] = [measurement(faceCount: 0), .notMeasured]
+        let frames = frames(scores: [94, 96])
+
+        let lines = SecondStageSummary.logLines(
+            run: run(measurements, isStoppedEarly: true),
+            frames: frames,
+            grades: nil,
+            probeTimings: probeTimings
+        )
+
+        #expect(lines[3] == "  対象 2件: 顔あり 0 / 顔なし 1 / 測定できず 0 / 打ち切りで未測定 1")
+        #expect(lines[10] == "  \(frames[1].timeLabel) 一段目96 | 未測定（結果が変わらないと確定して打ち切り）")
     }
 
     @Test func describesEachKindOfMeasurement() {

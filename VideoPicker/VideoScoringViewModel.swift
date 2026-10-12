@@ -193,6 +193,14 @@ final class VideoScoringViewModel: ObservableObject {
         
         // ビデオの向きを取得して保存
         let transform = (try? await track.load(.preferredTransform)) ?? CGAffineTransform.identity
+        // 二段目を実行する場合は、進捗を一段目と二段目で分け合う。配分は動画のフレーム数の見積もりから決める
+        let nominalFrameRate = (try? await track.load(.nominalFrameRate)) ?? 0
+        let firstStageShare = runsSecondStage
+            ? ScoringProgress.firstStageShare(
+                estimatedFrameCount: Double(nominalFrameRate) * totalSeconds,
+                secondStageFrameCount: Self.maxListedFrames
+            )
+            : 1
         await MainActor.run {
             self.videoTransform = transform
             self.totalDuration = Self.formatDuration(totalSeconds)
@@ -235,7 +243,7 @@ final class VideoScoringViewModel: ObservableObject {
             let batchSize = 20
             var frameIndex = 0
             var topFrames: [ScoredFrame] = [] // 上位フレームを保持
-            let maxKeepFrames = 200 // 最大保持フレーム数（大幅に増加）
+            let maxKeepFrames = Self.maxListedFrames
             
             var currentBatch: [(UIImage, CMTime)] = []
             currentBatch.reserveCapacity(batchSize)
@@ -268,7 +276,10 @@ final class VideoScoringViewModel: ObservableObject {
                     let currentSeconds = CMTimeGetSeconds(timestamp)
                     await MainActor.run {
                         if totalSeconds > 0 {
-                            self.currentProgress = Float(currentSeconds / totalSeconds)
+                            self.currentProgress = ScoringProgress.firstStage(
+                                fraction: currentSeconds / totalSeconds,
+                                share: firstStageShare
+                            )
                             self.currentTime = Self.formatDuration(currentSeconds)
                         }
                     }
@@ -375,11 +386,11 @@ final class VideoScoringViewModel: ObservableObject {
             }
 
             // 二段目が点数と区間ベストを付け直す。終わるまで区間ベストの印は出さない（後から別のフレームへ移るのを避ける）。
-            // 測っている間も採点中の扱い（戻るときに確認が出る）のままなので、進捗だけ先に100%にしておく
+            // 測っている間も採点中の扱い（戻るときに確認が出る）で、進捗は一段目の割り当ての続きから進める
             scoredFrames = firstStageFrames.map { $0.withSegmentBest(false) }
-            currentProgress = 1.0
+            currentProgress = Float(firstStageShare)
             currentTime = totalDuration
-            await applySecondStage(asset: asset, firstStageFrames: firstStageFrames)
+            await applySecondStage(asset: asset, firstStageFrames: firstStageFrames, firstStageShare: firstStageShare)
 
         } catch {
             NSLog("Frame scoring failed: %@", "\(error)")
@@ -396,6 +407,9 @@ final class VideoScoringViewModel: ObservableObject {
         let average = Double(total) / Double(scores.count)
         return String(format: "点数: %d件 合計 %d 平均 %.1f 最小 %d 最大 %d", scores.count, total, average, minimum, maximum)
     }
+
+    /// 一覧に残すフレーム数の上限
+    private static let maxListedFrames = 200
 
     /// 一覧に残す点数の下限
     private static let minimumListedScore = 60
@@ -520,19 +534,33 @@ final class VideoScoringViewModel: ObservableObject {
         DeveloperBuild.isEnabled && scoringMode == .person
     }
 
-    /// 一段目の最終一覧を時刻順に1枚ずつオリジナル解像度で測り、点数と区間ベストを付け直す。
+    /// 一段目の最終一覧を時刻順にオリジナル解像度で測り、点数と区間ベストを付け直す。
     /// 一覧に残るフレームと並び順は変えない。中止された場合は何もしない。
-    /// 顔を測れたフレームが過半数に届かなければ、一段目の点数と区間ベストのままにする。
-    /// 時間には、1枚ごとにメインスレッドへ戻る待ちも含まれる（画面を操作していると長く出る）
-    private func applySecondStage(asset: AVAsset, firstStageFrames: [ScoredFrame]) async {
+    /// 顔を測れたフレームが過半数に届かなければ、一段目の点数と区間ベストのままにする
+    /// （届かないと確定した時点で、残りを測らずに打ち切る）
+    private func applySecondStage(asset: AVAsset, firstStageFrames: [ScoredFrame], firstStageShare: Double) async {
         guard !firstStageFrames.isEmpty else { return }
 
         let imageSource = OriginalFrameImageSource(asset: asset)
+        let times = firstStageFrames.map(\.time)
+        let frameCount = times.count
+        await FrameProbeRunner.shared.resetTimings()
+        // 進捗の通知は1枚ごとにメインスレッドへ戻って待つ。その間も次の1枚の取り出しは進むので、そのままにしている
         let run = await SecondStageRunner.run(
-            times: firstStageFrames.map(\.time),
+            times: times,
             loadImage: { try await imageSource.image(at: $0) },
-            measure: { await FrameProbeRunner.shared.run($0) }
+            // 採点に使うのは顔の値だけなので、画像全体の値は測らない
+            measure: { await FrameProbeRunner.shared.run($0, scope: .faceOnly) },
+            shouldStop: { SecondStageScoring.cannotReachMajority($0, frameCount: frameCount) },
+            onProgress: { [weak self] measuredCount in
+                await self?.updateSecondStageProgress(
+                    measuredCount: measuredCount,
+                    frameCount: frameCount,
+                    firstStageShare: firstStageShare
+                )
+            }
         )
+        let probeTimings = await FrameProbeRunner.shared.timings
         // 中止された採点の結果で、やり直した新しい採点の一覧を書き換えない
         guard let run, !Task.isCancelled else {
             developerLog("🔬 [二段目] 中止されたため結果なし")
@@ -542,7 +570,7 @@ final class VideoScoringViewModel: ObservableObject {
         let measuredFrames = zip(firstStageFrames, run.measurements).map { frame, measurement in
             frame.withSecondStage(measurement)
         }
-        let grades = SecondStageScoring.grades(times: firstStageFrames.map(\.time), measurements: run.measurements)
+        let grades = SecondStageScoring.grades(times: times, measurements: run.measurements)
         if let grades {
             scoredFrames = zip(measuredFrames, grades).map { frame, grade in
                 frame.withSecondStageGrade(grade)
@@ -553,51 +581,24 @@ final class VideoScoringViewModel: ObservableObject {
         secondStageRun = run
         isSecondStageApplied = grades != nil
 
-        logSecondStage(run: run, firstStageFrames: firstStageFrames, grades: grades)
-    }
-
-    /// 実測用: 二段目の時間・集計・フレームごとの値を出す
-    private func logSecondStage(run: SecondStageRun, firstStageFrames: [ScoredFrame], grades: [SecondStageGrade]?) {
-        developerLog("🔬 [二段目]")
-        developerLog("  時間: \(Self.secondStageDurationText(run))")
-        for line in SecondStageSummary.lines(run.measurements) {
-            developerLog("  \(line)")
-        }
-        guard let grades else {
-            developerLog("  反映: なし（顔を測れたフレームが過半数に届かないため、一段目の結果のまま）")
-            for (index, frame) in firstStageFrames.enumerated() {
-                developerLog("  \(frame.timeLabel) 一段目\(frame.score) | \(SecondStageSummary.text(for: run.measurements[index]))")
-            }
-            return
-        }
-        let tooBrightCount = grades.filter(\.isFaceTooBright).count
-        let limitText = Self.faceBrightnessLimitText(run.measurements)
-        developerLog("  顔の明るさの境目: \(limitText) 超えたフレーム \(tooBrightCount)枚（区間ベストの候補から外す）")
-        let starredCount = grades.filter(\.isSegmentBest).count
-        developerLog("  反映: あり 区間ベスト \(starredCount)枚 \(Self.scoreSummaryText(grades.map(\.score)))")
-        for (index, frame) in firstStageFrames.enumerated() {
-            let gradeText = SecondStageSummary.gradeText(firstStageScore: frame.score, grade: grades[index])
-            let measurementText = SecondStageSummary.text(for: run.measurements[index])
-            developerLog("  \(frame.timeLabel) \(gradeText) | \(measurementText)")
+        let logLines = SecondStageSummary.logLines(
+            run: run,
+            frames: firstStageFrames,
+            grades: grades,
+            probeTimings: probeTimings
+        )
+        for line in logLines {
+            developerLog(line)
         }
     }
 
-    /// 顔の明るさの境目と、その計算の元になった値の文面（境目が効きすぎていないかを実測で見るため）
-    private nonisolated static func faceBrightnessLimitText(_ measurements: [SecondStageMeasurement]) -> String {
-        guard let quartiles = SecondStageScoring.faceBrightnessQuartiles(measurements),
-              let limit = SecondStageScoring.faceBrightnessLimit(measurements) else {
-            return "判定なし（顔を測れたフレームが少ない）"
-        }
-        return String(format: "%.1f（下位4分の1 %.1f、上位4分の1 %.1f）", limit, quartiles.lower, quartiles.upper)
-    }
-
-    /// 二段目にかかった時間の文面（実測ログと開発用パネルで共通）
-    nonisolated static func secondStageDurationText(_ run: SecondStageRun) -> String {
-        String(
-            format: "%.1f秒（画像の取り出し %.1f秒、測定 %.1f秒）",
-            run.totalDuration,
-            run.imageLoadingDuration,
-            run.measuringDuration
+    /// 二段目で測り終えた枚数に応じて進捗を進める。中止された採点からの更新は無視する
+    private func updateSecondStageProgress(measuredCount: Int, frameCount: Int, firstStageShare: Double) {
+        guard !Task.isCancelled else { return }
+        currentProgress = ScoringProgress.secondStage(
+            measuredCount: measuredCount,
+            frameCount: frameCount,
+            firstStageShare: firstStageShare
         )
     }
 

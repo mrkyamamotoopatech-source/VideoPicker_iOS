@@ -83,13 +83,13 @@ struct ScoringDebugPanel: View {
         guard case let .computed(probe, faceDetectionError) = probeOutcome else {
             return ["失敗: オリジナル画像を描画できず計算できなかった"]
         }
-        let imageLine = String(
-            format: "画像 %.0f×%.0f  色の飽和 %.1f%%  全体の鮮明さ %.1f",
-            probe.pixelSize.width,
-            probe.pixelSize.height,
-            probe.saturatedRatio * 100,
-            probe.wholeSharpness
-        )
+        let wholeText: String
+        if let saturatedRatio = probe.saturatedRatio, let wholeSharpness = probe.wholeSharpness {
+            wholeText = String(format: "色の飽和 %.1f%%  全体の鮮明さ %.1f", saturatedRatio * 100, wholeSharpness)
+        } else {
+            wholeText = "色の飽和・全体の鮮明さ 未測定"
+        }
+        let imageLine = String(format: "画像 %.0f×%.0f  ", probe.pixelSize.width, probe.pixelSize.height) + wholeText
         if let faceDetectionError {
             return [imageLine, "顔: 検出に失敗（\(faceDetectionError)）"]
         }
@@ -134,7 +134,8 @@ struct ScoringDebugPanel: View {
         isSecondStageApplied ? Self.appliedSecondStageSectionTitle : Self.unappliedSecondStageSectionTitle
     }
 
-    /// 二段目がこのフレームを測った結果。上の候補値と同じフレームを同じ方法で測るので、値は一致する想定
+    /// 二段目がこのフレームを測った結果。上の候補値と同じフレームの顔を同じ方法で測るので、顔の値は一致する想定
+    /// （二段目は画像全体の値を測らない）
     private var secondStageLines: [String] {
         guard let measurement = frame.secondStage else {
             return ["未測定（二段目が終わる前に開いた画面では、終わった後も出ず、点数と星も一段目のまま。一覧から開き直す。風景モードは対象外）"]
@@ -219,9 +220,10 @@ struct ScoringDebugPanel: View {
     private var runLines: [String] {
         let durationLine = scoringDuration.map { String(format: "採点時間 %.1f秒", $0) }
             ?? "採点時間 未確定（採点中、または中断）"
-        let secondStageLine = secondStageRun.map { "二段目 " + VideoScoringViewModel.secondStageDurationText($0) }
-            ?? "二段目 未実行（実行中、中断、または対象外）"
-        // 二段目を最後まで実行したのに反映していないのは、顔を測れたフレームが過半数に届かなかった場合
+        let secondStageLine = secondStageRun.map {
+            "二段目 " + SecondStageSummary.durationText($0) + ($0.isStoppedEarly ? "（途中で打ち切り）" : "")
+        } ?? "二段目 未実行（実行中、中断、または対象外）"
+        // 二段目を実行したのに反映していないのは、顔を測れたフレームが過半数に届かなかった場合
         let unappliedReason = secondStageRun == nil ? "" : "（顔を測れたフレームが過半数に届かない）"
         let appliedLine = "二段目の反映 \(isSecondStageApplied ? "あり" : "なし" + unappliedReason)"
         return [durationLine, secondStageLine, appliedLine]
