@@ -30,6 +30,8 @@ struct ScoredFrame: Identifiable {
     var isSegmentBest: Bool = false // 区間内最高得点フラグ
     /// 点数の内訳（開発用の詳細表示に使う）。採点を省略したフレームではnil
     var breakdown: FrameScoreBreakdown? = nil
+    /// 開発用: 二段目（オリジナル解像度）で測った結果。測っていないフレームではnil。点数には使っていない
+    var secondStage: SecondStageMeasurement? = nil
 
     var timeLabel: String {
         formatTimestamp(time)
@@ -49,6 +51,12 @@ struct ScoredFrame: Identifiable {
     func withSegmentBest(_ isBest: Bool) -> ScoredFrame {
         var frame = self
         frame.isSegmentBest = isBest
+        return frame
+    }
+
+    func withSecondStage(_ measurement: SecondStageMeasurement) -> ScoredFrame {
+        var frame = self
+        frame.secondStage = measurement
         return frame
     }
 }
@@ -103,6 +111,8 @@ final class VideoScoringViewModel: ObservableObject {
     private var runTracker = ScoringRunTracker()
     /// 直近の採点にかかった時間（秒）。採点が最後まで終わるまではnil。開発用の詳細表示に使う
     @Published private(set) var scoringDuration: TimeInterval?
+    /// 開発用: 直近の二段目の実行結果（かかった時間の表示に使う）。実行していない、または終わるまではnil
+    @Published private(set) var secondStageRun: SecondStageRun?
 
     private let asset: PHAsset
     private let assetLoader: VideoAssetLoader
@@ -151,6 +161,7 @@ final class VideoScoringViewModel: ObservableObject {
         let runID = runTracker.latestRunID
         isScoring = true
         scoringDuration = nil
+        secondStageRun = nil
 
         // Detached Taskで採点処理を実行（ViewControllerのライフサイクルに依存しない）
         scoringTask = Task.detached { [weak self] in
@@ -405,6 +416,14 @@ final class VideoScoringViewModel: ObservableObject {
                 developerLog("  \(Self.scoreSummaryText(self.scoredFrames.map(\.score)))")
             }
 
+            // 開発用: 二段目を測るだけで、一覧には反映しない。かかる時間と値の分布を実機で確かめるためのもの。
+            // 測っている間も採点中の扱い（戻るときに確認が出る）のままなので、進捗だけ先に100%にしておく
+            if DeveloperBuild.isEnabled && scoringMode == .person {
+                currentProgress = 1.0
+                currentTime = totalDuration
+                await measureSecondStage(asset: asset)
+            }
+
         } catch {
             NSLog("Frame scoring failed: %@", "\(error)")
         }
@@ -526,24 +545,63 @@ final class VideoScoringViewModel: ObservableObject {
         }
     }
     
-    // オリジナル解像度のフレーム画像を生成（簡易版）
+    /// 詳細画面用: 採点したフレームと同じフレームを、オリジナル解像度で取り出す
     func generateOriginalFrameImage(at time: CMTime) async -> UIImage? {
         guard let avAsset = self.avAsset else { return nil }
         
         do {
-            let imageGenerator = AVAssetImageGenerator(asset: avAsset)
-            imageGenerator.appliesPreferredTrackTransform = true
-            imageGenerator.requestedTimeToleranceAfter = CMTime(seconds: 0.1, preferredTimescale: 600)
-            imageGenerator.requestedTimeToleranceBefore = CMTime(seconds: 0.1, preferredTimescale: 600)
-            
-            let cgImage = try await imageGenerator.image(at: time).image
+            let cgImage = try await OriginalFrameImageSource(asset: avAsset).image(at: time)
             return UIImage(cgImage: cgImage)
         } catch {
             NSLog("オリジナル画像生成エラー: %@", "\(error)")
             return nil
         }
     }
-    
+
+    /// 開発用: 最終一覧のフレームを時刻順に1枚ずつオリジナル解像度で測り、結果をフレームに付けてログに出す。
+    /// 一覧の内容・順番・点数は変えない。中止された場合は何もしない。
+    /// 時間には、1枚ごとにメインスレッドへ戻る待ちも含まれる（画面を操作していると長く出る）
+    private func measureSecondStage(asset: AVAsset) async {
+        let frames = scoredFrames
+        guard !frames.isEmpty else { return }
+
+        let imageSource = OriginalFrameImageSource(asset: asset)
+        let run = await SecondStageRunner.run(
+            times: frames.map(\.time),
+            loadImage: { try await imageSource.image(at: $0) },
+            measure: { await FrameProbeRunner.shared.run($0) }
+        )
+        guard let run, !Task.isCancelled else {
+            developerLog("🔬 [二段目（測定のみ）] 中止されたため結果なし")
+            return
+        }
+
+        scoredFrames = zip(frames, run.measurements).map { frame, measurement in
+            frame.withSecondStage(measurement)
+        }
+        secondStageRun = run
+
+        developerLog("🔬 [二段目（測定のみ）]")
+        developerLog("  時間: \(Self.secondStageDurationText(run))")
+        for line in SecondStageSummary.lines(run.measurements) {
+            developerLog("  \(line)")
+        }
+        for frame in scoredFrames {
+            guard let measurement = frame.secondStage else { continue }
+            developerLog("  \(frame.timeLabel) 点数\(frame.score) \(SecondStageSummary.text(for: measurement))")
+        }
+    }
+
+    /// 二段目にかかった時間の文面（実測ログと開発用パネルで共通）
+    nonisolated static func secondStageDurationText(_ run: SecondStageRun) -> String {
+        String(
+            format: "%.1f秒（画像の取り出し %.1f秒、測定 %.1f秒）",
+            run.totalDuration,
+            run.imageLoadingDuration,
+            run.measuringDuration
+        )
+    }
+
     /// 動作確認用: 顔検出の利用状況を出力する。検出器が使えなかった場合もその旨を出す
     private func logPersonDetectionSummary(context: String) {
         guard let scorer = personBlurScorer else {
