@@ -48,6 +48,28 @@ struct SecondStageScoringFallbackTests {
         #expect(grades(measurements) == nil)
     }
 
+    @Test func returnsNilWhenFacesAreNotTheMajority() {
+        // ちょうど半分では反映しない
+        let faces: [SecondStageMeasurement] = (0..<10).map { face(Float(10 + $0)) }
+        let others = [SecondStageMeasurement](repeating: noFace, count: 10)
+
+        #expect(grades(faces + others) == nil)
+        #expect(grades(faces + others.dropLast()) != nil)
+    }
+
+    @Test func faceWithInvalidSharpnessIsNotCountedAsMeasured() {
+        // 鮮明さを測れなかった顔を数えると2枚中2枚で過半数になるが、数えないので反映しない
+        #expect(grades([face(10), face(.nan)]) == nil)
+    }
+
+    @Test func countsFacesNotFrames() {
+        #expect(!SecondStageScoring.hasEnoughFaces(measuredFaceCount: 0, frameCount: 0))
+        #expect(!SecondStageScoring.hasEnoughFaces(measuredFaceCount: 8, frameCount: 166))
+        #expect(!SecondStageScoring.hasEnoughFaces(measuredFaceCount: 94, frameCount: 188))
+        #expect(SecondStageScoring.hasEnoughFaces(measuredFaceCount: 95, frameCount: 188))
+        #expect(SecondStageScoring.hasEnoughFaces(measuredFaceCount: 1, frameCount: 1))
+    }
+
     @Test func returnsNilWhenTheOnlySharpnessIsNotFinite() {
         #expect(grades([face(.nan), noFace]) == nil)
     }
@@ -64,10 +86,15 @@ struct SecondStageScoringTests {
     }
 
     @Test func singleFaceInSegmentGetsTopScore() throws {
-        let result = try #require(grades([noFace, face(3)]))
+        // 前半の区間は顔が10枚。後半の区間は、顔が1枚と顔なしが9枚
+        let earlyScene: [SecondStageMeasurement] = (0..<10).map { face(Float(10 + $0)) }
+        let lateScene = [face(3)] + [SecondStageMeasurement](repeating: noFace, count: 9)
 
-        #expect(result.map(\.score) == [60, 100])
-        #expect(result.map(\.isSegmentBest) == [false, true])
+        let result = try #require(grades(earlyScene + lateScene))
+
+        #expect(result[10].score == 100)
+        #expect(result[10].isSegmentBest)
+        #expect(result.suffix(9).allSatisfy { $0.score == 60 && !$0.isSegmentBest })
     }
 
     @Test func twoFacesGetTopAndBottomScores() throws {
@@ -77,20 +104,22 @@ struct SecondStageScoringTests {
     }
 
     @Test func framesWithoutMeasuredFaceGetNoFaceScoreAndNoStar() throws {
-        let measurements: [SecondStageMeasurement] = [
-            face(10),
+        let unmeasured: [SecondStageMeasurement] = [
             noFace,
             .imageUnavailable("x"),
             .probed(.renderFailed),
             SecondStageFixtures.unmeasured(detectedFaceCount: 2, faceDetectionError: nil),
             face(.infinity)
         ]
+        // 顔を測れたフレームが過半数になるように、顔を6枚にする
+        let faces: [SecondStageMeasurement] = (0..<6).map { face(Float(10 + $0)) }
 
-        let result = try #require(grades(measurements))
+        let result = try #require(grades(unmeasured + faces))
 
-        #expect(result.map(\.score) == [100, 60, 60, 60, 60, 60])
-        #expect(result.map(\.isSegmentBest) == [true, false, false, false, false, false])
-        #expect(result.dropFirst().allSatisfy { $0.faceRank == nil })
+        #expect(result.prefix(5).allSatisfy { $0.score == 60 && !$0.isSegmentBest && $0.faceRank == nil })
+        #expect(result.suffix(6).map(\.score) == [70, 76, 82, 88, 94, 100])
+        #expect(result.suffix(6).allSatisfy { $0.faceRank != nil })
+        #expect(result[10].isSegmentBest)
     }
 
     @Test func comparesOnlyWithinTheSameSegment() throws {
@@ -111,13 +140,14 @@ struct SecondStageScoringTests {
     }
 
     @Test func segmentWithoutAnyFaceHasNoStar() throws {
+        // 30枚で区間は3つ。最初の区間は全部顔なし、残りの2区間は全部顔あり
         let earlyScene = [SecondStageMeasurement](repeating: noFace, count: 10)
-        let lateScene: [SecondStageMeasurement] = (0..<10).map { face(Float(10 + $0)) }
+        let lateScenes: [SecondStageMeasurement] = (0..<20).map { face(Float(10 + $0)) }
 
-        let result = try #require(grades(earlyScene + lateScene))
+        let result = try #require(grades(earlyScene + lateScenes))
 
         #expect(result.prefix(10).allSatisfy { $0.score == 60 && !$0.isSegmentBest })
-        #expect(result.filter(\.isSegmentBest).count == 1)
+        #expect(result.filter(\.isSegmentBest).map(\.segmentIndex) == [1, 2])
     }
 
     @Test func equalSharpnessGetsEqualScoreAndEarlierFrameGetsTheStar() throws {
@@ -323,6 +353,17 @@ struct SecondStageBrightnessTests {
         #expect(result[0].score == 70)
         #expect(result[0].faceRank == 8)
         #expect(result.prefix(8).allSatisfy { !$0.isFaceTooBright })
+    }
+
+    @Test func tooBrightFaceCountsAsMeasuredFace() throws {
+        // 17枚のうち顔は9枚で、うち1枚は明るすぎる。明るすぎる顔も数えるので過半数になる
+        let brightnesses: [Float] = [100, 105, 110, 115, 120, 125, 130, 135, 250]
+        let faces = brightnesses.map { face(sharpness: 10, brightness: $0) }
+        let others = [SecondStageMeasurement](repeating: noFace, count: 8)
+
+        let result = try #require(grades(faces + others))
+
+        #expect(result.filter(\.isFaceTooBright).count == 1)
     }
 
     @Test func faceExactlyAtTheLimitIsKept() throws {
