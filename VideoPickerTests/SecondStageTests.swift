@@ -200,6 +200,16 @@ struct SecondStageSummaryTests {
         #expect(text.contains("顔5件（高さの画面比 10.0% / 2.0% / 2.0% / …）"))
     }
 
+    @Test func describesRegrading() {
+        let best = SecondStageGrade(score: 100, isSegmentBest: true, segmentIndex: 2, faceRank: 1)
+        let second = SecondStageGrade(score: 97, isSegmentBest: false, segmentIndex: 2, faceRank: 2)
+        let noFace = SecondStageGrade(score: 60, isSegmentBest: false, segmentIndex: 9, faceRank: nil)
+
+        #expect(SecondStageSummary.gradeText(firstStageScore: 94, grade: best) == "一段目94 → 100 区間3 顔1位 ★")
+        #expect(SecondStageSummary.gradeText(firstStageScore: 94, grade: second) == "一段目94 → 97 区間3 顔2位")
+        #expect(SecondStageSummary.gradeText(firstStageScore: 96, grade: noFace) == "一段目96 → 60 区間10 顔を測れず")
+    }
+
     @Test func describesEachKindOfMeasurement() {
         #expect(SecondStageSummary.text(for: measurement(faceCount: 0)) == "顔なし")
         #expect(SecondStageSummary.text(for: measurement(faceCount: 2, faceHeight: 120, sharpness: 15.4))

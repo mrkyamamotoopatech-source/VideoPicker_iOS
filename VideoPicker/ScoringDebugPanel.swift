@@ -18,6 +18,8 @@ struct ScoringDebugPanel: View {
     @State private var scoringDuration: TimeInterval?
     /// 直近の二段目の実行結果。二段目が終わった時点で届く
     @State private var secondStageRun: SecondStageRun?
+    /// 直近の採点で、二段目の結果を点数と星に反映したかどうか
+    @State private var isSecondStageApplied = false
     /// オリジナル画像で測った候補値の計算結果。計算が終わるまではnil。
     /// 失敗も結果として保持し、「計算中」「顔なし」と区別して表示する（再表示のたびに失敗を繰り返さない）
     @State private var probeOutcome: FrameProbeOutcome?
@@ -29,8 +31,8 @@ struct ScoringDebugPanel: View {
     private static let maxContentHeight: CGFloat = 200
     private static let copiedFeedbackDuration: Duration = .seconds(1.5)
     private static let frameSectionTitle = "フレーム"
-    private static let probeSectionTitle = "オリジナル解像度での候補値（採点には未使用）"
-    private static let secondStageSectionTitle = "二段目（測定のみ、採点には未使用）"
+    private static let probeSectionTitle = "オリジナル解像度での候補値"
+    private static let secondStageSectionTitle = "二段目（顔の鮮明さの区間内の順位で、点数と星を決める）"
     private static let runSectionTitle = "採点全体"
 
     var body: some View {
@@ -55,6 +57,7 @@ struct ScoringDebugPanel: View {
         .padding(.bottom, 8)
         .onReceive(scoringViewModel.$scoringDuration) { scoringDuration = $0 }
         .onReceive(scoringViewModel.$secondStageRun) { secondStageRun = $0 }
+        .onReceive(scoringViewModel.$isSecondStageApplied) { isSecondStageApplied = $0 }
         // オリジナル画像が届いたら1回だけ計算する（ページを再表示しても計算し直さない）
         .task(id: originalImage != nil) {
             guard probeOutcome == nil, let cgImage = originalImage?.cgImage,
@@ -128,9 +131,12 @@ struct ScoringDebugPanel: View {
     /// 二段目がこのフレームを測った結果。上の候補値と同じフレームを同じ方法で測るので、値は一致する想定
     private var secondStageLines: [String] {
         guard let measurement = frame.secondStage else {
-            return ["未測定（二段目が終わる前に開いた画面では、終わった後も出ない。一覧から開き直す。風景モードは対象外）"]
+            return ["未測定（二段目が終わる前に開いた画面では、終わった後も出ず、点数と星も一段目のまま。一覧から開き直す。風景モードは対象外）"]
         }
-        return [SecondStageSummary.text(for: measurement)]
+        return [
+            SecondStageSummary.text(for: measurement),
+            "表示中の点数 \(frame.score)  星 \(frame.isSegmentBest ? "あり" : "なし")"
+        ]
     }
 
     /// パネルの内容をまとめてクリップボードに入れる（スクリーンショットに収まらないため）
@@ -195,7 +201,7 @@ struct ScoringDebugPanel: View {
         // 風景モードでは人物スコアを品質の計算に使わない
         let personNote = isPersonMode ? "" : "（未使用）"
         return [
-            "点数 \(breakdown.frameScore)",
+            "一段目の点数 \(breakdown.frameScore)",
             "品質 \(Self.unit(breakdown.quality))（減点適用後）",
             "明るさ \(Self.unit(measurements.averageLuminance))  コントラスト \(Self.unit(measurements.contrast))  鮮明さ（縮小画像）\(Self.unit(measurements.sharpness))",
             "白飛び \(Self.percent(measurements.overexposedRatio)) → 減点 \(penaltyText)",
@@ -209,7 +215,8 @@ struct ScoringDebugPanel: View {
             ?? "採点時間 未確定（採点中、または中断）"
         let secondStageLine = secondStageRun.map { "二段目 " + VideoScoringViewModel.secondStageDurationText($0) }
             ?? "二段目 未実行（実行中、中断、または対象外）"
-        return [durationLine, secondStageLine]
+        let appliedLine = "二段目の反映 \(isSecondStageApplied ? "あり" : "なし")"
+        return [durationLine, secondStageLine, appliedLine]
     }
 
     private static func unit(_ value: Double) -> String {

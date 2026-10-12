@@ -7,8 +7,9 @@ import CoreGraphics
 import Foundation
 import Vision
 
-/// 開発用: オリジナル解像度のフレーム画像で測った、採点方法の候補値。
-/// 採点には使っておらず、どの測り方が見た目の良し悪しと合うかを確かめるために詳細表示へ出す
+/// オリジナル解像度のフレーム画像で測った値。
+/// 二段目の採点は、このうち顔の鮮明さ（Face.sharpness）だけを使う。
+/// ほかは、どの測り方が見た目の良し悪しと合うかを確かめるために、開発用の詳細表示へ出している
 struct OriginalFrameProbe: Equatable, Sendable {
     /// 最も大きく写っている顔の測定値
     struct Face: Equatable, Sendable {

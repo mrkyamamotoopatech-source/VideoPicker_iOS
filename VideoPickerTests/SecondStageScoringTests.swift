@@ -128,6 +128,23 @@ struct SecondStageScoringTests {
         #expect(result.map(\.faceRank) == [3, 1, 1])
     }
 
+    @Test func tiedLowestFacesShareTheScoreOfTheirRank() throws {
+        // 順位に対して等間隔なので、最下位が並ぶと70点のフレームは出ない
+        let result = try #require(grades([face(30), face(10), face(10)]))
+
+        #expect(result.map(\.score) == [100, 85, 85])
+        #expect(result.map(\.faceRank) == [1, 2, 2])
+    }
+
+    @Test func framesAtTheSameTimeWithEqualSharpnessGetOneStar() throws {
+        let result = try #require(
+            SecondStageScoring.grades(times: [time(1), time(1)], measurements: [face(30), face(30)])
+        )
+
+        #expect(result.map(\.isSegmentBest) == [true, false])
+        #expect(result.map(\.score) == [100, 100])
+    }
+
     @Test func resultDoesNotDependOnInputOrder() throws {
         let measurements: [SecondStageMeasurement] = (0..<40).map { index in
             index.isMultiple(of: 7) ? noFace : face(Float((index * 13) % 17))
@@ -177,5 +194,7 @@ struct SecondStageScoringTests {
         #expect(SecondStageScoring.score(sharperCount: 0, faceCount: 4) == 100)
         #expect(SecondStageScoring.score(sharperCount: 1, faceCount: 4) == 90)
         #expect(SecondStageScoring.score(sharperCount: 3, faceCount: 4) == 70)
+        // 割り切れないときは四捨五入する（30 × 1 / 4 = 7.5 → 8）
+        #expect(SecondStageScoring.score(sharperCount: 1, faceCount: 5) == 92)
     }
 }

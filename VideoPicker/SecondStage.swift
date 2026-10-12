@@ -8,7 +8,7 @@ import CoreMedia
 import Foundation
 
 /// 二段目（一段目で残ったフレームを、オリジナル解像度で測り直す）の、フレーム1枚の結果。
-/// いまは測るだけで、一覧の内容や点数には使っていない
+/// 点数と区間ベストはSecondStageScoringがこの結果から決める
 enum SecondStageMeasurement: Equatable, Sendable {
     /// オリジナル画像を取り出して測った
     case probed(FrameProbeOutcome)
@@ -149,6 +149,13 @@ enum SecondStageSummary {
     private static func heightRatiosText(_ ratios: [Double]) -> String {
         let listed = ratios.prefix(maxListedFaceHeights).map { String(format: "%.1f%%", $0 * 100) }
         return (listed + (ratios.count > maxListedFaceHeights ? ["…"] : [])).joined(separator: " / ")
+    }
+
+    /// 点数と区間ベストの付け直しの文面。一段目の点数と見比べられるように並べる
+    static func gradeText(firstStageScore: Int, grade: SecondStageGrade) -> String {
+        let rankText = grade.faceRank.map { "顔\($0)位" } ?? "顔を測れず"
+        let starText = grade.isSegmentBest ? " ★" : ""
+        return "一段目\(firstStageScore) → \(grade.score) 区間\(grade.segmentIndex + 1) \(rankText)\(starText)"
     }
 
     /// 中央値。偶数個のときは中央の2つの平均。空ならnil

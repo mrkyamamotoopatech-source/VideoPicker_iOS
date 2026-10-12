@@ -74,6 +74,8 @@ final class VideoScoringViewModel: ObservableObject {
     @Published private(set) var scoringDuration: TimeInterval?
     /// 開発用: 直近の二段目の実行結果（かかった時間の表示に使う）。実行していない、または終わるまではnil
     @Published private(set) var secondStageRun: SecondStageRun?
+    /// 開発用: 直近の採点で、二段目の結果を点数と区間ベストに反映したかどうか
+    @Published private(set) var isSecondStageApplied = false
 
     private let asset: PHAsset
     private let assetLoader: VideoAssetLoader
@@ -123,6 +125,7 @@ final class VideoScoringViewModel: ObservableObject {
         isScoring = true
         scoringDuration = nil
         secondStageRun = nil
+        isSecondStageApplied = false
 
         // Detached Taskで採点処理を実行（ViewControllerのライフサイクルに依存しない）
         scoringTask = Task.detached { [weak self] in
@@ -354,36 +357,29 @@ final class VideoScoringViewModel: ObservableObject {
             
             guard !Task.isCancelled else { return }
             
-            // 最終結果の確認と補完（リアルタイム更新で既に設定されているものを保持）
-            await MainActor.run {
-                // リアルタイム更新で蓄積されたscoredFramesに、まだ含まれていないtopFramesの要素を追加
-                var allFrames = self.scoredFrames
-                let existingTimes = Set(self.scoredFrames.map { $0.time })
-                
-                for frame in topFrames {
-                    if frame.score >= Self.minimumListedScore && !existingTimes.contains(frame.time) {
-                        allFrames.append(frame)
-                    }
-                }
-                
-                // 最終的に区間ベストフラグを設定（上限以内の枚数でも付ける）
-                debugLog("🔧 [最終処理] 区間ベストフラグを設定中: \(allFrames.count)枚")
-                self.scoredFrames = FrameSelection.timeBalanced(allFrames, maxCount: maxKeepFrames, marksSegmentBest: true)
-                
-                // デバッグ: 星がついたフレーム数をカウント
-                let starredCount = self.scoredFrames.filter { $0.isSegmentBest }.count
-                debugLog("⭐ [最終結果] 星付きフレーム数: \(starredCount)枚")
-                
-                developerLog("  \(Self.scoreSummaryText(self.scoredFrames.map(\.score)))")
+            // 一段目の最終結果: 採点中の一覧に、まだ含まれていない候補を足して選び直し、区間ベストの印を付ける
+            let existingTimes = Set(scoredFrames.map { $0.time })
+            let missingFrames = topFrames.filter {
+                $0.score >= Self.minimumListedScore && !existingTimes.contains($0.time)
+            }
+            let firstStageFrames = FrameSelection.timeBalanced(
+                scoredFrames + missingFrames,
+                maxCount: maxKeepFrames,
+                marksSegmentBest: true
+            )
+            developerLog("  \(Self.scoreSummaryText(firstStageFrames.map(\.score)))")
+
+            guard runsSecondStage else {
+                scoredFrames = firstStageFrames
+                return
             }
 
-            // 開発用: 二段目を測るだけで、一覧には反映しない。かかる時間と値の分布を実機で確かめるためのもの。
+            // 二段目が点数と区間ベストを付け直す。終わるまで区間ベストの印は出さない（後から別のフレームへ移るのを避ける）。
             // 測っている間も採点中の扱い（戻るときに確認が出る）のままなので、進捗だけ先に100%にしておく
-            if DeveloperBuild.isEnabled && scoringMode == .person {
-                currentProgress = 1.0
-                currentTime = totalDuration
-                await measureSecondStage(asset: asset)
-            }
+            scoredFrames = firstStageFrames.map { $0.withSegmentBest(false) }
+            currentProgress = 1.0
+            currentTime = totalDuration
+            await applySecondStage(asset: asset, firstStageFrames: firstStageFrames)
 
         } catch {
             NSLog("Frame scoring failed: %@", "\(error)")
@@ -519,37 +515,67 @@ final class VideoScoringViewModel: ObservableObject {
         }
     }
 
-    /// 開発用: 最終一覧のフレームを時刻順に1枚ずつオリジナル解像度で測り、結果をフレームに付けてログに出す。
-    /// 一覧の内容・順番・点数は変えない。中止された場合は何もしない。
+    /// 二段目を実行するかどうか。別の動画での確認が済むまで、開発者の手元のビルドの人物モードに限る
+    private var runsSecondStage: Bool {
+        DeveloperBuild.isEnabled && scoringMode == .person
+    }
+
+    /// 一段目の最終一覧を時刻順に1枚ずつオリジナル解像度で測り、点数と区間ベストを付け直す。
+    /// 一覧に残るフレームと並び順は変えない。中止された場合は何もしない。
+    /// 顔を測れたフレームが1枚もなければ、一段目の点数と区間ベストのままにする。
     /// 時間には、1枚ごとにメインスレッドへ戻る待ちも含まれる（画面を操作していると長く出る）
-    private func measureSecondStage(asset: AVAsset) async {
-        let frames = scoredFrames
-        guard !frames.isEmpty else { return }
+    private func applySecondStage(asset: AVAsset, firstStageFrames: [ScoredFrame]) async {
+        guard !firstStageFrames.isEmpty else { return }
 
         let imageSource = OriginalFrameImageSource(asset: asset)
         let run = await SecondStageRunner.run(
-            times: frames.map(\.time),
+            times: firstStageFrames.map(\.time),
             loadImage: { try await imageSource.image(at: $0) },
             measure: { await FrameProbeRunner.shared.run($0) }
         )
+        // 中止された採点の結果で、やり直した新しい採点の一覧を書き換えない
         guard let run, !Task.isCancelled else {
-            developerLog("🔬 [二段目（測定のみ）] 中止されたため結果なし")
+            developerLog("🔬 [二段目] 中止されたため結果なし")
             return
         }
 
-        scoredFrames = zip(frames, run.measurements).map { frame, measurement in
+        let measuredFrames = zip(firstStageFrames, run.measurements).map { frame, measurement in
             frame.withSecondStage(measurement)
         }
+        let grades = SecondStageScoring.grades(times: firstStageFrames.map(\.time), measurements: run.measurements)
+        if let grades {
+            scoredFrames = zip(measuredFrames, grades).map { frame, grade in
+                frame.withSecondStageGrade(grade)
+            }
+        } else {
+            scoredFrames = measuredFrames
+        }
         secondStageRun = run
+        isSecondStageApplied = grades != nil
 
-        developerLog("🔬 [二段目（測定のみ）]")
+        logSecondStage(run: run, firstStageFrames: firstStageFrames, grades: grades)
+    }
+
+    /// 実測用: 二段目の時間・集計・フレームごとの値を出す
+    private func logSecondStage(run: SecondStageRun, firstStageFrames: [ScoredFrame], grades: [SecondStageGrade]?) {
+        developerLog("🔬 [二段目]")
         developerLog("  時間: \(Self.secondStageDurationText(run))")
         for line in SecondStageSummary.lines(run.measurements) {
             developerLog("  \(line)")
         }
-        for frame in scoredFrames {
-            guard let measurement = frame.secondStage else { continue }
-            developerLog("  \(frame.timeLabel) 点数\(frame.score) \(SecondStageSummary.text(for: measurement))")
+        guard let grades else {
+            developerLog("  反映: なし（顔を測れたフレームがないため、一段目の結果のまま）")
+            for (index, frame) in firstStageFrames.enumerated() {
+                developerLog("  \(frame.timeLabel) 一段目\(frame.score) | \(SecondStageSummary.text(for: run.measurements[index]))")
+            }
+            return
+        }
+        let starredCount = grades.filter(\.isSegmentBest).count
+        developerLog("  反映: あり 区間ベスト \(starredCount)枚 \(Self.scoreSummaryText(grades.map(\.score)))")
+        for (index, frame) in firstStageFrames.enumerated() {
+            let gradeText = SecondStageSummary.gradeText(firstStageScore: frame.score, grade: grades[index])
+            let measurementText = SecondStageSummary.text(for: run.measurements[index])
+            developerLog("  \(frame.timeLabel) \(gradeText) | \(measurementText)")
         }
     }
 

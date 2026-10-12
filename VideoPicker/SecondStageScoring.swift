@@ -21,7 +21,7 @@ struct SecondStageGrade: Equatable, Sendable {
 enum SecondStageScoring {
     /// 区間内で顔が最も鮮明なフレームの点数
     static let topFaceScore = 100
-    /// 区間内で顔が最も不鮮明なフレームの点数
+    /// 区間内で顔の鮮明さが最下位のフレームの点数（同じ鮮明さが最下位に並んだ場合は、これより高くなる）
     static let bottomFaceScore = 70
     /// 顔を測れなかったフレーム（顔なし、測定できず）の点数。一覧には残すが、顔を測れたフレームより必ず下にする。
     /// 顔なしには、顔検出の漏れや、人が遠くに写っているだけの良いフレームも混ざるので、除外はしない
@@ -62,7 +62,8 @@ enum SecondStageScoring {
         }
     }
 
-    /// 区間内の順位から点数を決める。1位がtopFaceScore、最下位がbottomFaceScoreで、その間は等間隔
+    /// 区間内の順位から点数を決める。自分より鮮明なフレームが0枚ならtopFaceScore、
+    /// ほかの全部が自分より鮮明ならbottomFaceScoreで、その間は等間隔。同じ鮮明さは同じ点数になる
     static func score(sharperCount: Int, faceCount: Int) -> Int {
         guard faceCount > 1 else { return topFaceScore }
         let range = Double(topFaceScore - bottomFaceScore)

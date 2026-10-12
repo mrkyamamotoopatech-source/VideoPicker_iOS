@@ -13,7 +13,8 @@ struct ScoredFrame: Identifiable {
     let time: CMTime
     /// 一覧と詳細画面に出す点数。二段目の結果を反映すると、一段目の点数から置き換わる
     private(set) var score: Int
-    var isSegmentBest: Bool = false // 区間内最高得点フラグ
+    /// 区間ベストの印（一覧の星）。一段目では区間内の最高点、二段目を反映した後は区間内で顔が最も鮮明なフレームに付く
+    var isSegmentBest: Bool = false
     /// 点数の内訳（開発用の詳細表示に使う）。採点を省略したフレームではnil
     var breakdown: FrameScoreBreakdown? = nil
     /// 二段目（オリジナル解像度）で測った結果。測っていないフレームではnil
