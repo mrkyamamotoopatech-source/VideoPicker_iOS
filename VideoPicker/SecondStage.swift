@@ -8,7 +8,7 @@ import CoreMedia
 import Foundation
 
 /// 二段目（一段目で残ったフレームを、オリジナル解像度で測り直す）の、フレーム1枚の結果。
-/// いまは測るだけで、一覧の内容や点数には使っていない
+/// 点数と区間ベストはSecondStageScoringがこの結果から決める
 enum SecondStageMeasurement: Equatable, Sendable {
     /// オリジナル画像を取り出して測った
     case probed(FrameProbeOutcome)
@@ -112,6 +112,7 @@ enum SecondStageSummary {
             "顔の鮮明さ: " + rangeText(faces.map { Double($0.sharpness) }, format: "%.1f"),
             "顔の高さ(px): " + rangeText(faces.map { Double($0.pixelSize.height) }, format: "%.0f"),
             "顔の高さ(画面比%): " + rangeText(faces.map { Double($0.boundingBox.height) * 100 }, format: "%.1f"),
+            "顔の明るさ: " + rangeText(faces.map { Double($0.meanLuminance) }, format: "%.1f"),
             "顔の数: 1件 \(singleFaceCount)枚 / 2件以上 \(multipleFaceCount)枚"
         ]
     }
@@ -131,13 +132,17 @@ enum SecondStageSummary {
                 return probe.detectedFaceCount > 0 ? "顔\(probe.detectedFaceCount)件（測定できず）" : "顔なし"
             }
             return String(
-                format: "顔%d件（高さの画面比 %@）最大の顔 %.0f×%.0fpx 鮮明さ %.1f 大きさを揃えた鮮明さ %.1f",
+                format: "顔%d件（高さの画面比 %@）最大の顔 %.0f×%.0fpx 鮮明さ %.1f 大きさを揃えた鮮明さ %.1f"
+                    + " 明るさ %.1f 白飛び %.1f%% 色の飽和 %.1f%%",
                 probe.detectedFaceCount,
                 heightRatiosText(probe.faceHeightRatios),
                 face.pixelSize.width,
                 face.pixelSize.height,
                 face.sharpness,
-                face.sizeNormalizedSharpness
+                face.sizeNormalizedSharpness,
+                face.meanLuminance,
+                face.overexposedRatio * 100,
+                face.saturatedRatio * 100
             )
         }
     }
@@ -149,6 +154,13 @@ enum SecondStageSummary {
     private static func heightRatiosText(_ ratios: [Double]) -> String {
         let listed = ratios.prefix(maxListedFaceHeights).map { String(format: "%.1f%%", $0 * 100) }
         return (listed + (ratios.count > maxListedFaceHeights ? ["…"] : [])).joined(separator: " / ")
+    }
+
+    /// 点数と区間ベストの付け直しの文面。一段目の点数と見比べられるように並べる
+    static func gradeText(firstStageScore: Int, grade: SecondStageGrade) -> String {
+        let rankText = grade.faceRank.map { "顔\($0)位" } ?? (grade.isFaceTooBright ? "顔が明るすぎ" : "顔を測れず")
+        let starText = grade.isSegmentBest ? " ★" : ""
+        return "一段目\(firstStageScore) → \(grade.score) 区間\(grade.segmentIndex + 1) \(rankText)\(starText)"
     }
 
     /// 中央値。偶数個のときは中央の2つの平均。空ならnil
