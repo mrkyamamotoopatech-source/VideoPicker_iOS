@@ -125,10 +125,10 @@ swift test
 
 ### 使い方
 - **計画**: 機能追加・リファクタリングは `ecc:planner` エージェントで計画を作成し、承認を得てから実装する
-- **実装**: `ecc:tdd-workflow` スキルに従う。テスト対象はロジック層のみ（`VideoPickerTests/`）。UI層（SwiftUI の View、`VideoPickerUITests/`）は対象外
+- **実装**: `ecc:tdd-workflow` スキルに従う。テスト対象はロジック層のみ（`VideoPickerTests/`）。UI層（SwiftUI の View、`VideoPickerUITests/`）は対象外。スキルが求める手順のうち、段階ごとのチェックポイントコミットと証跡レポートの作成は省く。失敗するテストを先に書いて失敗を確かめる手順は省かない。コミットはレビューの指摘を反映した後に 1 回だけ行う
 - **ビルドエラー**: Swift は `ecc:swift-build-resolver`、C++（`core/`）は `ecc:cpp-build-resolver` で最小限の修正を行う
 - **レビュー**: 実装後、Swift は `ecc:swift-reviewer`、C++ は `ecc:cpp-reviewer` と、共通で `ecc:code-reviewer` を使い、指摘を報告する
-- **検証**: 完了報告の前に `ecc:verification-loop` スキルで検証する。ビルド・テストは冒頭の「Build and Development Commands」のコマンドを使う
+- **検証**: 完了報告の前に `ecc:verification-loop` スキルで検証する。このプロジェクトの検証は、テスト全件（`VideoPickerTests`）の通過、Release 構成のビルドの成功、差分の確認（意図しない変更やデバッグ出力が残っていないか）の 3 つ。スキルのそのほかの項目（型チェック、リンター、カバレッジ、秘密情報の検索）は行わない。ビルド・テストは冒頭の「Build and Development Commands」のコマンドを使う
 - **小さな修正**（1〜2ファイル程度）: 計画とレビュー以外のステップは省略してよい
 
 ### リスク対策
