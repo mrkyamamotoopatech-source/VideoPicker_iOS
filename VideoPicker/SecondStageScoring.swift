@@ -101,6 +101,14 @@ enum SecondStageScoring {
         measuredFaceCount * 2 > frameCount
     }
 
+    /// ここまでの測定結果だけで、顔を測れたフレームが過半数に届かないと確定したかどうか。
+    /// 顔を測れなかったフレームが全体の半分以上になれば、残りが全部顔ありでも過半数にならない。
+    /// hasEnoughFacesの裏返しなので、ここで打ち切っても結果は最後まで測った場合と変わらない
+    static func cannotReachMajority(_ measurements: [SecondStageMeasurement], frameCount: Int) -> Bool {
+        let withoutFaceCount = measurements.filter { faceSharpness($0) == nil }.count
+        return withoutFaceCount * 2 >= frameCount
+    }
+
     /// 区間内の順位から点数を決める。自分より鮮明なフレームが0枚ならtopFaceScore、
     /// ほかの全部が自分より鮮明ならbottomFaceScoreで、その間は等間隔。同じ鮮明さは同じ点数になる
     static func score(sharperCount: Int, faceCount: Int) -> Int {

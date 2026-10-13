@@ -8,7 +8,9 @@ import AVFoundation
 /// 動画から、指定した時刻のフレームをオリジナル解像度で取り出す。
 /// 時刻の許容誤差を0にして、採点したフレームと同じフレームを返す
 /// （誤差を許すと近くの別のフレームが返り、ブレ方が採点したフレームと変わってしまう）
-struct OriginalFrameImageSource {
+/// 別のタスクへ渡せるようにSendableとして扱う。生成器への要求は同時に1つだけにすること
+/// （二段目は1枚ずつ順に取り出す）
+struct OriginalFrameImageSource: @unchecked Sendable {
     private let generator: AVAssetImageGenerator
 
     init(asset: AVAsset) {

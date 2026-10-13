@@ -70,6 +70,29 @@ struct SecondStageScoringFallbackTests {
         #expect(SecondStageScoring.hasEnoughFaces(measuredFaceCount: 1, frameCount: 1))
     }
 
+    @Test func cannotReachMajorityOnceHalfOfTheFramesHaveNoFace() {
+        let noFaces = [SecondStageMeasurement](repeating: noFace, count: 5)
+
+        // 10枚中5枚が顔なしなら、残りが全部顔ありでも過半数（6枚以上）にならない
+        #expect(SecondStageScoring.cannotReachMajority(noFaces, frameCount: 10))
+        #expect(!SecondStageScoring.cannotReachMajority(Array(noFaces.dropLast()), frameCount: 10))
+        // 顔ありのフレームは数えない
+        #expect(!SecondStageScoring.cannotReachMajority(noFaces.dropLast() + [face(10), face(20)], frameCount: 10))
+        // 画像を取り出せなかったフレームなども、顔を測れなかったものとして数える
+        #expect(SecondStageScoring.cannotReachMajority([.imageUnavailable("x"), face(.nan)], frameCount: 4))
+    }
+
+    @Test func stoppingEarlyNeverChangesTheResult() {
+        // 打ち切った結果（残りは未測定）でも、最後まで測って残りが全部顔ありだった場合でも、反映しない
+        let measured = [SecondStageMeasurement](repeating: noFace, count: 5)
+        let stopped = measured + [SecondStageMeasurement](repeating: .notMeasured, count: 5)
+        let finished: [SecondStageMeasurement] = measured + (0..<5).map { face(Float(10 + $0)) }
+
+        #expect(SecondStageScoring.cannotReachMajority(measured, frameCount: 10))
+        #expect(grades(stopped) == nil)
+        #expect(grades(finished) == nil)
+    }
+
     @Test func returnsNilWhenTheOnlySharpnessIsNotFinite() {
         #expect(grades([face(.nan), noFace]) == nil)
     }

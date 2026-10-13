@@ -50,6 +50,27 @@ struct FrameProbeTests {
         #expect(face.boundingBox == faceBox)
     }
 
+    @Test func faceOnlyScopeMeasuresTheSameFaceAndSkipsWholeImageValues() throws {
+        let cgImage = try #require(try TestImages.portrait().cgImage)
+        let face = ProbeFaceInput(boundingBox: faceBox, captureQuality: 0.5)
+
+        let full = try #require(FrameProbe.probe(cgImage: cgImage, faces: [face], laplacian: laplacian))
+        let faceOnly = try #require(
+            FrameProbe.probe(cgImage: cgImage, faces: [face], laplacian: laplacian, scope: .faceOnly)
+        )
+
+        // 顔の値は、画像全体を測るかどうかで変わらない
+        #expect(faceOnly.face == full.face)
+        #expect(faceOnly.face != nil)
+        #expect(faceOnly.detectedFaceCount == full.detectedFaceCount)
+        #expect(faceOnly.faceHeightRatios == full.faceHeightRatios)
+        #expect(faceOnly.pixelSize == full.pixelSize)
+        #expect(faceOnly.saturatedRatio == nil)
+        #expect(faceOnly.wholeSharpness == nil)
+        #expect(full.saturatedRatio != nil)
+        #expect(full.wholeSharpness != nil)
+    }
+
     @Test func blurredFaceScoresLowerThanSharpFace() throws {
         let sharpImage = try TestImages.portrait()
         let sharp = try #require(sharpImage.cgImage)
@@ -71,7 +92,9 @@ struct FrameProbeTests {
         let sharpProbe = try #require(FrameProbe.probe(cgImage: sharp, faces: [], laplacian: laplacian))
         let blurredProbe = try #require(FrameProbe.probe(cgImage: blurred, faces: [], laplacian: laplacian))
 
-        #expect(blurredProbe.wholeSharpness < sharpProbe.wholeSharpness)
+        let sharpValue = try #require(sharpProbe.wholeSharpness)
+        let blurredValue = try #require(blurredProbe.wholeSharpness)
+        #expect(blurredValue < sharpValue)
     }
 
     @Test func usesLargestFaceWhenMultipleFacesExist() throws {

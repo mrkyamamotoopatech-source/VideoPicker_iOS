@@ -14,6 +14,8 @@ enum SecondStageMeasurement: Equatable, Sendable {
     case probed(FrameProbeOutcome)
     /// オリジナル画像を取り出せなかった
     case imageUnavailable(String)
+    /// 測らなかった（結果が変わらないと確定して、途中で打ち切った）
+    case notMeasured
 
     /// 最も大きく写っている顔の測定値。顔がない、または測れなかった場合はnil
     var face: OriginalFrameProbe.Face? {
@@ -38,59 +40,111 @@ enum SecondStageMeasurement: Equatable, Sendable {
 
 /// 二段目を1回実行した結果
 struct SecondStageRun: Equatable, Sendable {
-    /// 渡した時刻と同じ順の測定結果
+    /// 渡した時刻と同じ順の測定結果。打ち切った場合、残りはnotMeasuredで埋める
     let measurements: [SecondStageMeasurement]
     /// オリジナル画像の取り出しにかかった時間の合計（秒）
     let imageLoadingDuration: TimeInterval
     /// 顔検出と測定にかかった時間の合計（秒）
     let measuringDuration: TimeInterval
-
-    var totalDuration: TimeInterval {
-        imageLoadingDuration + measuringDuration
-    }
+    /// 始めてから終わるまでの時間（秒）。取り出しと測定を重ねて実行するので、上の2つの合計より短い。
+    /// 1枚ごとの進捗の通知（メインスレッドへ戻る待ち）も含む。その間も次の1枚の取り出しは進む
+    let elapsedDuration: TimeInterval
+    /// 結果が変わらないと確定して、途中で打ち切った
+    let isStoppedEarly: Bool
 }
 
 enum SecondStageRunner {
-    /// フレームを1枚ずつ順に、オリジナル解像度で測る（4K画像を同時に何枚も持たないようにする）。
+    /// 取り出した画像1枚と、取り出しにかかった時間
+    private struct LoadedImage: @unchecked Sendable {
+        let result: Result<CGImage, Error>
+        let duration: TimeInterval
+    }
+
+    /// フレームを時刻の並び順に、オリジナル解像度で測る。
+    /// 1枚を測っている間に次の1枚を取り出す（同時に持つ4K画像は2枚まで）。結果の並びは渡した時刻と同じ。
+    /// shouldStopがtrueを返したら残りを測らずに打ち切り、残りをnotMeasuredで埋める。
+    /// onProgressには、1枚終わるごとに、ここまでに終えた枚数を渡す。
     /// 途中で中止された場合はnilを返す。measureは中止されたときにnilを返す
     static func run(
         times: [CMTime],
-        loadImage: (CMTime) async throws -> CGImage,
-        measure: (CGImage) async -> FrameProbeOutcome?
+        loadImage: @escaping @Sendable (CMTime) async throws -> CGImage,
+        measure: @escaping @Sendable (CGImage) async -> FrameProbeOutcome?,
+        shouldStop: @escaping @Sendable ([SecondStageMeasurement]) -> Bool = { _ in false },
+        onProgress: @escaping @Sendable (Int) async -> Void = { _ in }
     ) async -> SecondStageRun? {
-        var measurements: [SecondStageMeasurement] = []
-        measurements.reserveCapacity(times.count)
-        var imageLoadingDuration: TimeInterval = 0
-        var measuringDuration: TimeInterval = 0
+        let start = Date()
+        return await withTaskGroup(of: LoadedImage.self, returning: SecondStageRun?.self) { group in
+            var measurements: [SecondStageMeasurement] = []
+            measurements.reserveCapacity(times.count)
+            var imageLoadingDuration: TimeInterval = 0
+            var measuringDuration: TimeInterval = 0
+            var isStoppedEarly = false
 
-        for time in times {
-            guard !Task.isCancelled else { return nil }
+            if let firstTime = times.first {
+                group.addTask { await load(firstTime, with: loadImage) }
+            }
+            for index in times.indices {
+                guard !Task.isCancelled, let loaded = await group.next() else {
+                    group.cancelAll()
+                    return nil
+                }
+                // いまの1枚を測っている間に、次の1枚を取り出しておく
+                let hasNext = index + 1 < times.count
+                if hasNext {
+                    let nextTime = times[index + 1]
+                    group.addTask { await load(nextTime, with: loadImage) }
+                }
+                imageLoadingDuration += loaded.duration
 
-            let loadingStart = Date()
-            let image: CGImage
-            do {
-                image = try await loadImage(time)
-                imageLoadingDuration += Date().timeIntervalSince(loadingStart)
-            } catch is CancellationError {
-                return nil
-            } catch {
-                imageLoadingDuration += Date().timeIntervalSince(loadingStart)
-                measurements.append(.imageUnavailable(String(describing: error)))
-                continue
+                switch loaded.result {
+                case .failure(let error) where error is CancellationError:
+                    group.cancelAll()
+                    return nil
+                case .failure(let error):
+                    measurements.append(.imageUnavailable(String(describing: error)))
+                case .success(let image):
+                    let measuringStart = Date()
+                    guard let outcome = await measure(image) else {
+                        group.cancelAll()
+                        return nil
+                    }
+                    measuringDuration += Date().timeIntervalSince(measuringStart)
+                    measurements.append(.probed(outcome))
+                }
+
+                await onProgress(measurements.count)
+
+                if hasNext && shouldStop(measurements) {
+                    group.cancelAll()
+                    let remainingCount = times.count - measurements.count
+                    measurements.append(contentsOf: [SecondStageMeasurement](repeating: .notMeasured, count: remainingCount))
+                    isStoppedEarly = true
+                    break
+                }
             }
 
-            let measuringStart = Date()
-            guard let outcome = await measure(image) else { return nil }
-            measuringDuration += Date().timeIntervalSince(measuringStart)
-            measurements.append(.probed(outcome))
+            guard !Task.isCancelled else { return nil }
+            return SecondStageRun(
+                measurements: measurements,
+                imageLoadingDuration: imageLoadingDuration,
+                measuringDuration: measuringDuration,
+                elapsedDuration: Date().timeIntervalSince(start),
+                isStoppedEarly: isStoppedEarly
+            )
         }
+    }
 
-        guard !Task.isCancelled else { return nil }
-        return SecondStageRun(
-            measurements: measurements,
-            imageLoadingDuration: imageLoadingDuration,
-            measuringDuration: measuringDuration
-        )
+    private static func load(
+        _ time: CMTime,
+        with loadImage: @Sendable (CMTime) async throws -> CGImage
+    ) async -> LoadedImage {
+        let start = Date()
+        do {
+            let image = try await loadImage(time)
+            return LoadedImage(result: .success(image), duration: Date().timeIntervalSince(start))
+        } catch {
+            return LoadedImage(result: .failure(error), duration: Date().timeIntervalSince(start))
+        }
     }
 }
 
@@ -100,8 +154,11 @@ enum SecondStageSummary {
     static func lines(_ measurements: [SecondStageMeasurement]) -> [String] {
         let faces = measurements.compactMap(\.face)
         let noFaceCount = measurements.filter(\.hasNoFace).count
-        let failedCount = measurements.count - faces.count - noFaceCount
+        let notMeasuredCount = measurements.filter { $0 == .notMeasured }.count
+        let failedCount = measurements.count - faces.count - noFaceCount - notMeasuredCount
+        let stoppedText = notMeasuredCount > 0 ? " / 打ち切りで未測定 \(notMeasuredCount)" : ""
         let countLine = "対象 \(measurements.count)件: 顔あり \(faces.count) / 顔なし \(noFaceCount) / 測定できず \(failedCount)"
+            + stoppedText
         guard !faces.isEmpty else { return [countLine] }
 
         let faceCounts = measurements.compactMap(\.detectedFaceCount)
@@ -122,6 +179,8 @@ enum SecondStageSummary {
         switch measurement {
         case let .imageUnavailable(message):
             return "画像を取り出せない（\(message)）"
+        case .notMeasured:
+            return "未測定（結果が変わらないと確定して打ち切り）"
         case .probed(.renderFailed):
             return "画像を描画できない"
         case let .probed(.computed(probe, faceDetectionError)):
@@ -161,6 +220,63 @@ enum SecondStageSummary {
         let rankText = grade.faceRank.map { "顔\($0)位" } ?? (grade.isFaceTooBright ? "顔が明るすぎ" : "顔を測れず")
         let starText = grade.isSegmentBest ? " ★" : ""
         return "一段目\(firstStageScore) → \(grade.score) 区間\(grade.segmentIndex + 1) \(rankText)\(starText)"
+    }
+
+    /// 二段目にかかった時間の文面（実測ログと開発用パネルで共通）
+    static func durationText(_ run: SecondStageRun) -> String {
+        String(
+            format: "%.1f秒（重ねて実行。画像の取り出しの合計 %.1f秒、測定の合計 %.1f秒）",
+            run.elapsedDuration,
+            run.imageLoadingDuration,
+            run.measuringDuration
+        )
+    }
+
+    /// 顔の明るさの境目と、その計算の元になった値の文面（境目が効きすぎていないかを実測で見るため）
+    static func faceBrightnessLimitText(_ measurements: [SecondStageMeasurement]) -> String {
+        guard let quartiles = SecondStageScoring.faceBrightnessQuartiles(measurements),
+              let limit = SecondStageScoring.faceBrightnessLimit(measurements) else {
+            return "判定なし（顔を測れたフレームが少ない）"
+        }
+        return String(format: "%.1f（下位4分の1 %.1f、上位4分の1 %.1f）", limit, quartiles.lower, quartiles.upper)
+    }
+
+    /// 実測用のログ全体: 二段目の時間・集計・フレームごとの値。framesは測った一覧（一段目の点数のまま）
+    static func logLines(
+        run: SecondStageRun,
+        frames: [ScoredFrame],
+        grades: [SecondStageGrade]?,
+        probeTimings: FrameProbeTimings
+    ) -> [String] {
+        let header = [
+            "🔬 [二段目]",
+            "  時間: \(durationText(run))",
+            String(
+                format: "  測定の内訳: 顔の検出 %.1f秒、鮮明さなどの計算 %.1f秒",
+                probeTimings.faceDetection,
+                probeTimings.measuring
+            )
+        ]
+        let summary = lines(run.measurements).map { "  \($0)" }
+        let clusters = FrameClusters.statisticsLines(seconds: frames.map { $0.time.seconds }).map { "  \($0)" }
+        guard let grades else {
+            let reason = "  反映: なし（顔を測れたフレームが過半数に届かないため、一段目の結果のまま）"
+            let frameLines = zip(frames, run.measurements).map { frame, measurement in
+                "  \(frame.timeLabel) 一段目\(frame.score) | \(text(for: measurement))"
+            }
+            return header + summary + clusters + [reason] + frameLines
+        }
+        let tooBrightCount = grades.filter(\.isFaceTooBright).count
+        let starredCount = grades.filter(\.isSegmentBest).count
+        let applied = [
+            "  顔の明るさの境目: \(faceBrightnessLimitText(run.measurements)) 超えたフレーム \(tooBrightCount)枚（区間ベストの候補から外す）",
+            "  反映: あり 区間ベスト \(starredCount)枚 \(VideoScoringViewModel.scoreSummaryText(grades.map(\.score)))"
+        ]
+        let frameLines = frames.indices.map { index in
+            let gradeText = gradeText(firstStageScore: frames[index].score, grade: grades[index])
+            return "  \(frames[index].timeLabel) \(gradeText) | \(text(for: run.measurements[index]))"
+        }
+        return header + summary + clusters + applied + frameLines
     }
 
     /// 中央値。偶数個のときは中央の2つの平均。空ならnil
