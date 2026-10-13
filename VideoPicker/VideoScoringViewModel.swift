@@ -542,11 +542,12 @@ final class VideoScoringViewModel: ObservableObject {
     private func applySecondStage(asset: AVAsset, firstStageFrames: [ScoredFrame], firstStageShare: Double) async {
         guard !firstStageFrames.isEmpty else { return }
 
-        let imageSource = OriginalFrameImageSource(asset: asset)
         let times = firstStageFrames.map(\.time)
         let frameCount = times.count
+        // 画像の取り出しが二段目の時間のほとんどを占めるので、先の数枚を並列に取り出しておく
+        let imageSource = ParallelFrameImageSource(asset: asset, times: times)
         await FrameProbeRunner.shared.resetTimings()
-        // 進捗の通知は1枚ごとにメインスレッドへ戻って待つ。その間も次の1枚の取り出しは進むので、そのままにしている
+        // 進捗の通知は1枚ごとにメインスレッドへ戻って待つ。その間も先の取り出しは進むので、そのままにしている
         let run = await SecondStageRunner.run(
             times: times,
             loadImage: { try await imageSource.image(at: $0) },
@@ -561,6 +562,8 @@ final class VideoScoringViewModel: ObservableObject {
                 )
             }
         )
+        // 途中で打ち切った、または中止された場合に、先に取り出し始めた分が残るので止める
+        await imageSource.cancel()
         let probeTimings = await FrameProbeRunner.shared.timings
         // 中止された採点の結果で、やり直した新しい採点の一覧を書き換えない
         guard let run, !Task.isCancelled else {

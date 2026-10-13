@@ -299,7 +299,7 @@ struct SecondStageSummaryTests {
             isStoppedEarly: false
         )
 
-        #expect(SecondStageSummary.durationText(run) == "27.0秒（重ねて実行。画像の取り出しの合計 26.4秒、測定の合計 12.8秒）")
+        #expect(SecondStageSummary.durationText(run) == "27.0秒（重ねて実行。画像の取り出し待ちの合計 26.4秒、測定の合計 12.8秒）")
     }
 
     @Test func describesUnmeasuredFaces() {
@@ -370,7 +370,7 @@ struct SecondStageSummaryTests {
         // 見出し3行、集計6行、かたまり4行、反映2行、フレーム2行
         #expect(lines.count == 17)
         #expect(lines[0] == "🔬 [二段目]")
-        #expect(lines[1] == "  時間: 5.0秒（重ねて実行。画像の取り出しの合計 2.0秒、測定の合計 4.0秒）")
+        #expect(lines[1] == "  時間: 5.0秒（重ねて実行。画像の取り出し待ちの合計 2.0秒、測定の合計 4.0秒）")
         #expect(lines[2] == "  測定の内訳: 顔の検出 1.5秒、鮮明さなどの計算 2.5秒")
         #expect(lines[3] == "  対象 2件: 顔あり 1 / 顔なし 1 / 測定できず 0")
         #expect(lines[9].hasPrefix("  かたまり（"))

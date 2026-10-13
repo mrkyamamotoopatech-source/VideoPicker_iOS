@@ -9,7 +9,7 @@ import AVFoundation
 /// 時刻の許容誤差を0にして、採点したフレームと同じフレームを返す
 /// （誤差を許すと近くの別のフレームが返り、ブレ方が採点したフレームと変わってしまう）
 /// 別のタスクへ渡せるようにSendableとして扱う。生成器への要求は同時に1つだけにすること
-/// （二段目は1枚ずつ順に取り出す）
+/// （二段目は、これを複数作って並列に取り出す。ParallelFrameImageSourceを参照）
 struct OriginalFrameImageSource: @unchecked Sendable {
     private let generator: AVAssetImageGenerator
 

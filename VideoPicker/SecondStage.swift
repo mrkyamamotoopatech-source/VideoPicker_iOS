@@ -42,12 +42,13 @@ enum SecondStageMeasurement: Equatable, Sendable {
 struct SecondStageRun: Equatable, Sendable {
     /// 渡した時刻と同じ順の測定結果。打ち切った場合、残りはnotMeasuredで埋める
     let measurements: [SecondStageMeasurement]
-    /// オリジナル画像の取り出しにかかった時間の合計（秒）
+    /// オリジナル画像の取り出しにかかった時間の合計（秒）。1枚ごとの、要求してから返るまでの時間を足したもの。
+    /// 先の分を並列に取り出している場合は待った時間になるので、1枚ずつ取り出した場合の値とは比べられない
     let imageLoadingDuration: TimeInterval
     /// 顔検出と測定にかかった時間の合計（秒）
     let measuringDuration: TimeInterval
     /// 始めてから終わるまでの時間（秒）。取り出しと測定を重ねて実行するので、上の2つの合計より短い。
-    /// 1枚ごとの進捗の通知（メインスレッドへ戻る待ち）も含む。その間も次の1枚の取り出しは進む
+    /// 1枚ごとの進捗の通知（メインスレッドへ戻る待ち）も含む。その間も先の分の取り出しは進む
     let elapsedDuration: TimeInterval
     /// 結果が変わらないと確定して、途中で打ち切った
     let isStoppedEarly: Bool
@@ -61,7 +62,9 @@ enum SecondStageRunner {
     }
 
     /// フレームを時刻の並び順に、オリジナル解像度で測る。
-    /// 1枚を測っている間に次の1枚を取り出す（同時に持つ4K画像は2枚まで）。結果の並びは渡した時刻と同じ。
+    /// 1枚を測っている間に次の1枚を取り出す（ここで同時に持つ4K画像は2枚まで。
+    /// loadImageが先の分まで取り出している場合は、その分が加わる）。loadImageは時刻の順に、前の1枚が返ってから次を呼ぶ。
+    /// 結果の並びは渡した時刻と同じ。
     /// shouldStopがtrueを返したら残りを測らずに打ち切り、残りをnotMeasuredで埋める。
     /// onProgressには、1枚終わるごとに、ここまでに終えた枚数を渡す。
     /// 途中で中止された場合はnilを返す。measureは中止されたときにnilを返す
@@ -225,7 +228,7 @@ enum SecondStageSummary {
     /// 二段目にかかった時間の文面（実測ログと開発用パネルで共通）
     static func durationText(_ run: SecondStageRun) -> String {
         String(
-            format: "%.1f秒（重ねて実行。画像の取り出しの合計 %.1f秒、測定の合計 %.1f秒）",
+            format: "%.1f秒（重ねて実行。画像の取り出し待ちの合計 %.1f秒、測定の合計 %.1f秒）",
             run.elapsedDuration,
             run.imageLoadingDuration,
             run.measuringDuration
