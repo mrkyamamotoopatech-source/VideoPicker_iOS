@@ -12,15 +12,15 @@ struct ScoringProgressTests {
         let long = ScoringProgress.firstStageShare(estimatedFrameCount: 12880, secondStageFrameCount: 200)
         let short = ScoringProgress.firstStageShare(estimatedFrameCount: 2101, secondStageFrameCount: 200)
 
-        #expect(abs(long - 0.754) < 0.001)
-        #expect(abs(short - 0.333) < 0.001)
+        #expect(abs(long - 0.801) < 0.001)
+        #expect(abs(short - 0.396) < 0.001)
     }
 
     @Test func secondStageFrameCountIsCappedByTheVideoFrameCount() {
         // 100フレームの動画では、二段目で測るのも100枚まで
         let share = ScoringProgress.firstStageShare(estimatedFrameCount: 100, secondStageFrameCount: 200)
 
-        #expect(abs(share - 1.0 / 22.0) < 0.0001)
+        #expect(abs(share - 1.0 / 17.0) < 0.0001)
     }
 
     @Test func usesFallbackShareWhenFrameCountIsUnknown() {
