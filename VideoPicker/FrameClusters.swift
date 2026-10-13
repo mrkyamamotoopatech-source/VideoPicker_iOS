@@ -33,7 +33,8 @@ enum FrameClusters {
         return groups + nonFiniteGroups
     }
 
-    /// 実測用: しきい値の候補ごとに、かたまりの数と大きさを文面にする（しきい値を決める材料）
+    /// 実測用: しきい値の候補ごとに、かたまりの数と大きさを文面にする（しきい値を決める材料）。
+    /// 実際の整理に使う値はFrameDeduplicationにある（候補の2番目と同じ）。変える場合は両方を見ること
     static func statisticsLines(seconds: [Double]) -> [String] {
         let candidates: [(gap: Double, span: Double)] = [(0.05, 0.5), (0.1, 0.5), (0.1, 1.0), (0.2, 0.5)]
         return candidates.map { candidate in

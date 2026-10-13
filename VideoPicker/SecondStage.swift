@@ -241,12 +241,14 @@ enum SecondStageSummary {
         return String(format: "%.1f（下位4分の1 %.1f、上位4分の1 %.1f）", limit, quartiles.lower, quartiles.upper)
     }
 
-    /// 実測用のログ全体: 二段目の時間・集計・フレームごとの値。framesは測った一覧（一段目の点数のまま）
+    /// 実測用のログ全体: 二段目の時間・集計・フレームごとの値。framesは測った一覧（一段目の点数のまま）。
+    /// keptIndicesは、連続フレームの整理で一覧に残した添字（整理していない場合はnil。gradesがnilなら使わない）
     static func logLines(
         run: SecondStageRun,
         frames: [ScoredFrame],
         grades: [SecondStageGrade]?,
-        probeTimings: FrameProbeTimings
+        probeTimings: FrameProbeTimings,
+        keptIndices: [Int]? = nil
     ) -> [String] {
         let header = [
             "🔬 [二段目]",
@@ -272,11 +274,25 @@ enum SecondStageSummary {
             "  顔の明るさの境目: \(faceBrightnessLimitText(run.measurements)) 超えたフレーム \(tooBrightCount)枚（区間ベストの候補から外す）",
             "  反映: あり 区間ベスト \(starredCount)枚 \(VideoScoringViewModel.scoreSummaryText(grades.map(\.score)))"
         ]
+        let keptIndexSet = keptIndices.map(Set.init)
+        let deduplicated = keptIndices.map { [deduplicationText(frameCount: frames.count, keptCount: $0.count)] } ?? []
         let frameLines = frames.indices.map { index in
             let gradeText = gradeText(firstStageScore: frames[index].score, grade: grades[index])
-            return "  \(frames[index].timeLabel) \(gradeText) | \(text(for: run.measurements[index]))"
+            let removedText = keptIndexSet.map { $0.contains(index) ? "" : "（整理で外す）" } ?? ""
+            return "  \(frames[index].timeLabel) \(gradeText)\(removedText) | \(text(for: run.measurements[index]))"
         }
-        return header + summary + clusters + applied + frameLines
+        return header + summary + clusters + applied + deduplicated + frameLines
+    }
+
+    /// 連続フレームの整理で、一覧が何枚から何枚になったかの文面
+    private static func deduplicationText(frameCount: Int, keptCount: Int) -> String {
+        String(
+            format: "  整理: %d枚 → %d枚（間隔%.2f秒以内・長さ%.1f秒までのかたまりごとに1枚。区間ベストは必ず残す）",
+            frameCount,
+            keptCount,
+            FrameDeduplication.maxNeighborGap,
+            FrameDeduplication.maxSpan
+        )
     }
 
     /// 中央値。偶数個のときは中央の2つの平均。空ならnil
