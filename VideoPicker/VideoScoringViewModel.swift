@@ -72,7 +72,8 @@ final class VideoScoringViewModel: ObservableObject {
     private var runTracker = ScoringRunTracker()
     /// 直近の採点にかかった時間（秒）。採点が最後まで終わるまではnil。開発用の詳細表示に使う
     @Published private(set) var scoringDuration: TimeInterval?
-    /// 開発用: 直近の二段目の実行結果（かかった時間の表示に使う）。実行していない、または終わるまではnil
+    /// 開発用: 直近の二段目の実行結果（かかった時間の表示に使う）。実行していない、または終わるまではnil。
+    /// measurementsは連続フレームを整理する前の全件なので、整理後のscoredFramesとは添字で対応しない
     @Published private(set) var secondStageRun: SecondStageRun?
     /// 開発用: 直近の採点で、二段目の結果を点数と区間ベストに反映したかどうか
     @Published private(set) var isSecondStageApplied = false
@@ -535,7 +536,7 @@ final class VideoScoringViewModel: ObservableObject {
     }
 
     /// 一段目の最終一覧を時刻順にオリジナル解像度で測り、点数と区間ベストを付け直す。
-    /// 一覧に残るフレームと並び順は変えない。中止された場合は何もしない。
+    /// 反映した場合は、続けて並ぶほぼ同じ絵のフレームを1枚にまとめる（並び順は変えない）。中止された場合は何もしない。
     /// 顔を測れたフレームが過半数に届かなければ、一段目の点数と区間ベストのままにする
     /// （届かないと確定した時点で、残りを測らずに打ち切る）
     private func applySecondStage(asset: AVAsset, firstStageFrames: [ScoredFrame], firstStageShare: Double) async {
@@ -571,10 +572,15 @@ final class VideoScoringViewModel: ObservableObject {
             frame.withSecondStage(measurement)
         }
         let grades = SecondStageScoring.grades(times: times, measurements: run.measurements)
-        if let grades {
-            scoredFrames = zip(measuredFrames, grades).map { frame, grade in
+        // 連続フレームの整理は、二段目を反映した場合だけ行う（反映しない動画には、1枚を選ぶ材料がない）
+        let keptIndices = grades.map {
+            FrameDeduplication.keptIndices(times: times, measurements: run.measurements, grades: $0)
+        }
+        if let grades, let keptIndices {
+            let gradedFrames = zip(measuredFrames, grades).map { frame, grade in
                 frame.withSecondStageGrade(grade)
             }
+            scoredFrames = keptIndices.map { gradedFrames[$0] }
         } else {
             scoredFrames = measuredFrames
         }
@@ -585,7 +591,8 @@ final class VideoScoringViewModel: ObservableObject {
             run: run,
             frames: firstStageFrames,
             grades: grades,
-            probeTimings: probeTimings
+            probeTimings: probeTimings,
+            keptIndices: keptIndices
         )
         for line in logLines {
             developerLog(line)

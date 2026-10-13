@@ -382,6 +382,29 @@ struct SecondStageSummaryTests {
         #expect(lines[16] == "  \(frames[1].timeLabel) 一段目96 → 60 区間1 顔を測れず | 顔なし")
     }
 
+    @Test func logOfDeduplicatedRunMarksRemovedFrames() {
+        let measurements = [measurement(faceCount: 1, sharpness: 30), measurement(faceCount: 0)]
+        let frames = frames(scores: [94, 96])
+        let grades = [
+            SecondStageGrade(score: 100, isSegmentBest: true, segmentIndex: 0, faceRank: 1),
+            SecondStageGrade(score: 60, isSegmentBest: false, segmentIndex: 0, faceRank: nil)
+        ]
+
+        let lines = SecondStageSummary.logLines(
+            run: run(measurements),
+            frames: frames,
+            grades: grades,
+            probeTimings: probeTimings,
+            keptIndices: [0]
+        )
+
+        // 見出し3行、集計6行、かたまり4行、反映2行、整理1行、フレーム2行
+        #expect(lines.count == 18)
+        #expect(lines[15] == "  整理: 2枚 → 1枚（間隔0.10秒以内・長さ0.5秒までのかたまりごとに1枚。区間ベストは必ず残す）")
+        #expect(lines[16].hasPrefix("  \(frames[0].timeLabel) 一段目94 → 100 区間1 顔1位 ★ | "))
+        #expect(lines[17] == "  \(frames[1].timeLabel) 一段目96 → 60 区間1 顔を測れず（整理で外す） | 顔なし")
+    }
+
     @Test func logOfUnappliedRunKeepsFirstStageScores() {
         let measurements = [measurement(faceCount: 0), measurement(faceCount: 0)]
         let frames = frames(scores: [94, 96])
