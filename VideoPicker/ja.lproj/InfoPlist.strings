@@ -55,6 +55,7 @@
 "VP_Mode_Scenery" = "景色";
 "VP_Scoring_Empty" = "該当するフレームがありません";
 "VP_Scoring_InProgress" = "採点中…";
+"VP_Scoring_Finishing" = "仕上げ中…";
 "VP_Title_FrameDetail" = "フレーム表示";
 "VP_Title_Main" = "V-Snap";
 "VP_Title_ScoringResult" = "採点結果";
