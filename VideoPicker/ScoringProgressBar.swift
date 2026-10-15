@@ -36,7 +36,7 @@ struct ScoringProgressBar: View {
 
     private var regularBody: some View {
         VStack(spacing: 12) {
-            Text(InfoPlistStrings.string("VP_Scoring_InProgress"))
+            Text(InfoPlistStrings.string(viewModel.scoringPhase.labelKey))
                 .font(.headline)
 
             VStack(spacing: 8) {
@@ -55,7 +55,7 @@ struct ScoringProgressBar: View {
 
     private var compactBody: some View {
         HStack(spacing: 12) {
-            Text(InfoPlistStrings.string("VP_Scoring_InProgress"))
+            Text(InfoPlistStrings.string(viewModel.scoringPhase.labelKey))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 

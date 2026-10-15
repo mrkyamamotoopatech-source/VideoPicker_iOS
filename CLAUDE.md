@@ -50,6 +50,8 @@ swift test
 
 ### Three-Layer Architecture
 
+> 注: iOS アプリのフレーム採点は Swift（`FrameScoring.swift`）で完結しており、現在アプリは Core C++ Library と Swift Package Layer を呼び出していない（動画全体の採点を削除したため）。両者はリポジトリとリンク設定に残っている。
+
 **1. Core C++ Library (`core/`)**
 - **C ABI Interface**: `vp_analyzer.h` provides C-compatible interface for cross-platform use
 - **Video Analysis Engine**: `vp_analyzer.cpp` orchestrates frame analysis and metric aggregation
@@ -87,14 +89,14 @@ swift test
 - Requires `FRAMEWORK_SEARCH_PATHS` configuration
 
 **Scoring Modes**:
-- **Person Mode**: Uses OpenCV for person detection + core metrics for technical quality
-- **Scenery Mode**: Uses only core C++ metrics (sharpness, exposure, etc.)
+- **Person Mode**: Face detection and face sharpness (`PersonBlurScorer`) + frame measurements in `FrameScoring` (brightness, contrast, sharpness, overexposure penalty)
+- **Scenery Mode**: Uses only the frame measurements in `FrameScoring` (brightness, contrast, sharpness)
 
 **Frame Processing Flow**:
-1. `VideoDetailViewModel` extracts frames from video using AVFoundation
-2. Frames converted to `FrameInput` (CVPixelBuffer + timestamp)
-3. `VideoPickerScoring` converts to C struct format (`VpFrame`)
-4. Core C++ library processes frames and returns aggregated metrics
+1. `VideoScoringViewModel` reads frames from video using AVFoundation (`AVAssetReader`), downscaled to the scoring size
+2. Each frame is converted to `UIImage` and scored in parallel batches
+3. Person mode: `PersonBlurScorer` detects faces (MediaPipe) and measures face sharpness (OpenCV)
+4. `FrameScoring` computes the frame score from luminance measurements and the face analysis
 5. Results displayed in SwiftUI interface with scoring visualization
 
 ### Configuration and Extensibility
@@ -125,10 +127,10 @@ swift test
 
 ### 使い方
 - **計画**: 機能追加・リファクタリングは `ecc:planner` エージェントで計画を作成し、承認を得てから実装する
-- **実装**: `ecc:tdd-workflow` スキルに従う。テスト対象はロジック層のみ（`VideoPickerTests/`）。UI層（SwiftUI の View、`VideoPickerUITests/`）は対象外
+- **実装**: `ecc:tdd-workflow` スキルに従う。テスト対象はロジック層のみ（`VideoPickerTests/`）。UI層（SwiftUI の View、`VideoPickerUITests/`）は対象外。スキルが求める手順のうち、段階ごとのチェックポイントコミットと証跡レポートの作成は省く。失敗するテストを先に書いて失敗を確かめる手順は省かない。コミットはレビューの指摘を反映した後に 1 回だけ行う
 - **ビルドエラー**: Swift は `ecc:swift-build-resolver`、C++（`core/`）は `ecc:cpp-build-resolver` で最小限の修正を行う
 - **レビュー**: 実装後、Swift は `ecc:swift-reviewer`、C++ は `ecc:cpp-reviewer` と、共通で `ecc:code-reviewer` を使い、指摘を報告する
-- **検証**: 完了報告の前に `ecc:verification-loop` スキルで検証する。ビルド・テストは冒頭の「Build and Development Commands」のコマンドを使う
+- **検証**: 完了報告の前に `ecc:verification-loop` スキルで検証する。このプロジェクトの検証は、テスト全件（`VideoPickerTests`）の通過、Release 構成のビルドの成功、差分の確認（意図しない変更やデバッグ出力が残っていないか）の 3 つ。スキルのそのほかの項目（型チェック、リンター、カバレッジ、秘密情報の検索）は行わない。ビルド・テストは冒頭の「Build and Development Commands」のコマンドを使う
 - **小さな修正**（1〜2ファイル程度）: 計画とレビュー以外のステップは省略してよい
 
 ### リスク対策

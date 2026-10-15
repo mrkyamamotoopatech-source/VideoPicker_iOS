@@ -168,9 +168,14 @@ struct FrameDetailView: View {
     @State private var selection: Int
     @State private var showsSaveToast = false
     @State private var originalImages: [Int: UIImage] = [:] // オリジナル画像のキャッシュ
+    /// オリジナル画像を保持しておく範囲（表示中のフレームから前後何枚か）。
+    /// 4K動画では1枚あたり約33MBあり、すべて保持するとメモリ不足でアプリが終了するため、離れたものは解放する
+    private static let originalImageCacheRadius = 2
     @State private var loadingImages: Set<Int> = [] // 読み込み中のインデックス
     @StateObject private var viewModel = FrameDetailViewModel()
     @StateObject private var adManager = InterstitialAdManager.shared
+    /// 開発用の採点の詳細パネルの開閉。ページをめくっても状態を保つ
+    @State private var showsScoringDetails = true
 
     init(frames: [ScoredFrame], selectedIndex: Int, scoringViewModel: VideoScoringViewModel) {
         self.frames = frames
@@ -207,6 +212,15 @@ struct FrameDetailView: View {
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .padding(.bottom, 16)
+
+                        if DeveloperBuild.isEnabled {
+                            ScoringDebugPanel(
+                                frame: frames[index],
+                                originalImage: originalImages[index],
+                                scoringViewModel: scoringViewModel,
+                                isExpanded: $showsScoringDetails
+                            )
+                        }
                     }
                     .tag(index)
                     .onAppear {
@@ -265,8 +279,12 @@ struct FrameDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .overlay(saveToastOverlay, alignment: .bottom)
         .onChange(of: selection) { _, newIndex in
-            // 新しく選択されたフレームのオリジナル画像も読み込み
-            loadOriginalImageIfNeeded(for: newIndex)
+            // 表示中のフレームから離れた画像を解放し、前後のフレームを読み込む
+            // （解放済みのフレームに戻ったときにも読み直されるよう、隣もここで読み込む）
+            originalImages = originalImages.filter { abs($0.key - newIndex) <= Self.originalImageCacheRadius }
+            for index in (newIndex - 1)...(newIndex + 1) where frames.indices.contains(index) {
+                loadOriginalImageIfNeeded(for: index)
+            }
         }
     }
     
@@ -281,9 +299,11 @@ struct FrameDetailView: View {
         Task {
             if let originalImage = await scoringViewModel.generateOriginalFrameImage(at: frameTime) {
                 await MainActor.run {
+                    loadingImages.remove(index)
+                    // 読み込み中にページが進んで保持する範囲から外れた画像は、キャッシュに入れない
+                    guard abs(index - selection) <= Self.originalImageCacheRadius else { return }
                     withAnimation(.easeInOut(duration: 0.3)) {
                         originalImages[index] = originalImage
-                        loadingImages.remove(index)
                     }
                 }
             } else {
