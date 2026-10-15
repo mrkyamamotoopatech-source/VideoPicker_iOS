@@ -54,6 +54,7 @@
 "VP_Mode_Scenery" = "Scenery";
 "VP_Scoring_Empty" = "No matching frames found.";
 "VP_Scoring_InProgress" = "Scoring…";
+"VP_Scoring_Finishing" = "Finishing…";
 "VP_Title_FrameDetail" = "Frame Detail";
 "VP_Title_Main" = "V-Snap";
 "VP_Title_ScoringResult" = "Score Results";

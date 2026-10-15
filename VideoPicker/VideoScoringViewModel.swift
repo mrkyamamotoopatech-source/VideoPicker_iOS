@@ -64,6 +64,8 @@ final class VideoScoringViewModel: ObservableObject {
     @Published var currentProgress: Float = 0.0 // 進捗率 (0.0 - 1.0)
     @Published var currentTime: String = "0:00" // 現在の採点時間
     @Published var totalDuration: String = "0:00" // 動画の全長
+    /// 進捗の見出しに出す段階。二段目の間は「仕上げ中」
+    @Published private(set) var scoringPhase: ScoringProgress.Phase = .scoring
 
     private(set) var scoringMode: ScoringMode = .person
     private(set) var scoringQuality: ScoringQuality = .medium
@@ -124,6 +126,7 @@ final class VideoScoringViewModel: ObservableObject {
         runTracker = runTracker.advanced()
         let runID = runTracker.latestRunID
         isScoring = true
+        scoringPhase = .scoring
         scoringDuration = nil
         secondStageRun = nil
         isSecondStageApplied = false
@@ -144,6 +147,7 @@ final class VideoScoringViewModel: ObservableObject {
         scoringTask?.cancel()
         scoringTask = nil
         isScoring = false
+        scoringPhase = .scoring
     }
 
     /// 採点タスクの終了処理。中止やモード切り替えで置き換えられた古いタスクからの呼び出しは無視する
@@ -151,6 +155,7 @@ final class VideoScoringViewModel: ObservableObject {
     private func finishScoring(runID: Int) {
         guard runTracker.isLatest(runID) else { return }
         isScoring = false
+        scoringPhase = .scoring
         scoringTask = nil
         // 採点完了時に進捗を100%に
         currentProgress = 1.0
@@ -195,11 +200,14 @@ final class VideoScoringViewModel: ObservableObject {
         // ビデオの向きを取得して保存
         let transform = (try? await track.load(.preferredTransform)) ?? CGAffineTransform.identity
         // 二段目を実行する場合は、進捗を一段目と二段目で分け合う。配分は動画のフレーム数の見積もりから決める
+        // 二段目の1枚あたりの重さは、オリジナルの画素数から見積もる
         let nominalFrameRate = (try? await track.load(.nominalFrameRate)) ?? 0
+        let naturalSize = (try? await track.load(.naturalSize)) ?? .zero
         let firstStageShare = runsSecondStage
             ? ScoringProgress.firstStageShare(
                 estimatedFrameCount: Double(nominalFrameRate) * totalSeconds,
-                secondStageFrameCount: Self.maxListedFrames
+                secondStageFrameCount: Self.maxListedFrames,
+                secondStageFrameCost: ScoringProgress.secondStageFrameCost(naturalSize: naturalSize)
             )
             : 1
         await MainActor.run {
@@ -389,6 +397,7 @@ final class VideoScoringViewModel: ObservableObject {
             // 二段目が点数と区間ベストを付け直す。終わるまで区間ベストの印は出さない（後から別のフレームへ移るのを避ける）。
             // 測っている間も採点中の扱い（戻るときに確認が出る）で、進捗は一段目の割り当ての続きから進める
             scoredFrames = firstStageFrames.map { $0.withSegmentBest(false) }
+            scoringPhase = .finishing
             currentProgress = Float(firstStageShare)
             currentTime = totalDuration
             await applySecondStage(asset: asset, firstStageFrames: firstStageFrames, firstStageShare: firstStageShare)
@@ -530,9 +539,9 @@ final class VideoScoringViewModel: ObservableObject {
         }
     }
 
-    /// 二段目を実行するかどうか。別の動画での確認が済むまで、開発者の手元のビルドの人物モードに限る
+    /// 二段目を実行するかどうか。顔の鮮明さで選び直すので、人物モードに限る
     private var runsSecondStage: Bool {
-        DeveloperBuild.isEnabled && scoringMode == .person
+        scoringMode == .person
     }
 
     /// 一段目の最終一覧を時刻順にオリジナル解像度で測り、点数と区間ベストを付け直す。
@@ -590,6 +599,8 @@ final class VideoScoringViewModel: ObservableObject {
         secondStageRun = run
         isSecondStageApplied = grades != nil
 
+        // 開発者ビルド以外ではログを出さないので、行も組み立てない
+        guard DeveloperBuild.isEnabled else { return }
         let logLines = SecondStageSummary.logLines(
             run: run,
             frames: firstStageFrames,

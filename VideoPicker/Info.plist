@@ -86,6 +86,8 @@
 	<string>No matching frames found.</string>
 	<key>VP_Scoring_InProgress</key>
 	<string>Scoring…</string>
+	<key>VP_Scoring_Finishing</key>
+	<string>Finishing…</string>
 	<key>VP_Title_FrameDetail</key>
 	<string>Frame Detail</string>
 	<key>VP_Title_Main</key>
