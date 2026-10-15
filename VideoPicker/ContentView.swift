@@ -10,7 +10,6 @@ import Photos
 struct ContentView: View {
     @StateObject private var vm = VideoLibraryViewModel()
     @StateObject private var adManager = InterstitialAdManager.shared
-    @AppStorage("isAdFree") private var isAdFree = false
     @State private var pendingItem: VideoItem?
     @State private var showsSelectionDialog = false
     @State private var showsSettings = false
@@ -52,7 +51,7 @@ struct ContentView: View {
                                         }
                                     }
                                     .padding(12)
-                                    .padding(.bottom, isAdFree ? 20 : 90) // 広告非表示時は20px、表示時は90px
+                                    .padding(.bottom, AdPolicy.showsAds ? 90 : 20) // 広告表示時は90px、非表示時は20px
                                 }
                             }
                         }
@@ -91,11 +90,11 @@ struct ContentView: View {
                             }
                         }
                         .padding(.trailing, 20)
-                        .padding(.bottom, isAdFree ? 40 : 110) // 広告非表示時は40px、表示時は110px
+                        .padding(.bottom, AdPolicy.showsAds ? 110 : 40) // 広告表示時は110px、非表示時は40px
                     }
                     
                     // ====== 下部バナー広告 ======
-                    if !isAdFree {
+                    if AdPolicy.showsAds {
                         AdMobAnchoredAdaptiveBannerView(adUnitID: AdMobConfig.bannerAdUnitID)
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: 50, maxHeight: 90) // 高さを50-60pxに制限
