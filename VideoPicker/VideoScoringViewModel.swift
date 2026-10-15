@@ -137,11 +137,11 @@ final class VideoScoringViewModel: ObservableObject {
             await self.performScoring(runID: runID)
         }
         
-        NSLog("📊 [採点開始] バックグラウンドタスクで採点処理を開始しました")
+        developerLog("📊 [採点開始] バックグラウンドタスクで採点処理を開始しました")
     }
 
     func cancelScoring() {
-        NSLog("📊 [採点キャンセル] 採点処理をキャンセルします")
+        developerLog("📊 [採点キャンセル] 採点処理をキャンセルします")
         // 中止したタスクが後から実行する終了処理を無効にする
         runTracker = runTracker.advanced()
         scoringTask?.cancel()
@@ -160,7 +160,7 @@ final class VideoScoringViewModel: ObservableObject {
         // 採点完了時に進捗を100%に
         currentProgress = 1.0
         currentTime = totalDuration
-        NSLog("📊 [採点完了] 採点処理が完了しました")
+        developerLog("📊 [採点完了] 採点処理が完了しました")
     }
 
     private func performScoring(runID: Int) async {
@@ -169,7 +169,7 @@ final class VideoScoringViewModel: ObservableObject {
             return
         }
 
-        NSLog("📊 [採点処理開始] パフォーマンス採点を開始")
+        developerLog("📊 [採点処理開始] パフォーマンス採点を開始")
 
         defer {
             Task { @MainActor in
@@ -403,7 +403,7 @@ final class VideoScoringViewModel: ObservableObject {
             await applySecondStage(asset: asset, firstStageFrames: firstStageFrames, firstStageShare: firstStageShare)
 
         } catch {
-            NSLog("Frame scoring failed: %@", "\(error)")
+            developerLog("Frame scoring failed: \(error)")
         }
     }
     
@@ -534,7 +534,7 @@ final class VideoScoringViewModel: ObservableObject {
             let cgImage = try await OriginalFrameImageSource(asset: avAsset).image(at: time)
             return UIImage(cgImage: cgImage)
         } catch {
-            NSLog("オリジナル画像生成エラー: %@", "\(error)")
+            developerLog("オリジナル画像生成エラー: \(error)")
             return nil
         }
     }
