@@ -58,10 +58,8 @@ class InterstitialAdManager: NSObject, ObservableObject {
     ///   - viewController: 表示元のViewController（SwiftUIから呼ぶ場合はUIWindow.rootViewController）
     ///   - completion: 広告が閉じられた後のコールバック
     func showInterstitialAd(from viewController: UIViewController?, completion: @escaping () -> Void) {
-        // 広告非表示モードの確認
-        let isAdFree = UserDefaults.standard.bool(forKey: "isAdFree")
-        if isAdFree {
-            NSLog("広告非表示モードが有効なため、広告をスキップしました")
+        // 開発者ビルドでは広告を出さない
+        guard AdPolicy.showsAds else {
             completion()
             return
         }
