@@ -13,9 +13,16 @@ target 'VideoPicker' do
   end
 end
 
-# MediaPipeのpodspecは検索パスだけを引き継いだターゲットにも -force_load を付けてしまう。
-# テストバンドルにも計算グラフが入ると二重登録になり起動時にクラッシュするため取り除く。
 post_install do |installer|
+  # Podごとの古い最低対応バージョンはXcode 27でエラーになるため、アプリ本体に揃える
+  installer.pods_project.targets.each do |target|
+    target.build_configurations.each do |config|
+      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '18.5'
+    end
+  end
+
+  # MediaPipeのpodspecは検索パスだけを引き継いだターゲットにも -force_load を付けてしまう。
+  # テストバンドルにも計算グラフが入ると二重登録になり起動時にクラッシュするため取り除く。
   installer.aggregate_targets.each do |target|
     next unless target.name == 'Pods-VideoPickerTests'
 
